@@ -29,10 +29,18 @@ import {
 interface AttendanceViewProps {
   members: Member[];
   attendance: Attendance[];
+  isCoachOnly?: boolean;
+  coachDisplayName?: string;
   onRefreshData: () => Promise<void>;
 }
 
-export function AttendanceView({ members, attendance, onRefreshData }: AttendanceViewProps) {
+export function AttendanceView({
+  members,
+  attendance,
+  isCoachOnly = false,
+  coachDisplayName,
+  onRefreshData,
+}: AttendanceViewProps) {
   const [levelFilter, setLevelFilter] = useState<'Semua' | ProgramLevel>('Semua');
   const [modalOpen, setModalOpen] = useState(false);
 
@@ -102,7 +110,7 @@ export function AttendanceView({ members, attendance, onRefreshData }: Attendanc
           sessionDate,
           status,
           materialCovered,
-          coachName: selectedMember.coachName,
+          coachName: coachDisplayName || selectedMember.coachName,
           notes,
         },
         shouldConsume,
@@ -203,15 +211,17 @@ export function AttendanceView({ members, attendance, onRefreshData }: Attendanc
                     >
                       Catat Hadir
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleExtend(m, 8)}
-                      title="Tambah paket 8 pertemuan"
-                      className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      +8 Sesi
-                    </button>
+                    {!isCoachOnly && (
+                      <button
+                        type="button"
+                        onClick={() => handleExtend(m, 8)}
+                        title="Tambah paket 8 pertemuan"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        +8 Sesi
+                      </button>
+                    )}
                   </div>
                 </div>
               );
@@ -259,7 +269,9 @@ export function AttendanceView({ members, attendance, onRefreshData }: Attendanc
                     <th className="text-left font-semibold px-4 py-3">Pertemuan</th>
                     <th className="text-left font-semibold px-4 py-3">Materi Latihan</th>
                     <th className="text-left font-semibold px-4 py-3">Status</th>
-                    <th className="text-right font-semibold px-4 py-3">Aksi</th>
+                    {!isCoachOnly && (
+                      <th className="text-right font-semibold px-4 py-3">Aksi</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -285,15 +297,17 @@ export function AttendanceView({ members, attendance, onRefreshData }: Attendanc
                       <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
                         <span className={statusTextColor(att.status)}>{att.status}</span>
                       </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleDelete(att)}
-                          className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </td>
+                      {!isCoachOnly && (
+                        <td className="px-4 py-3 text-right">
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(att)}
+                            className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>

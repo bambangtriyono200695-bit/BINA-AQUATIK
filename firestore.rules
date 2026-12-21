@@ -32,11 +32,21 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isCoachEmailId(id) {
+      return id is string && id.size() >= 5 && id.size() <= 160 && id.matches('^[a-z0-9._\\-+@]+$');
+    }
+
     function isAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'bambangtriyono200695@gmail.com' ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
+    }
+
+    function isCoach() {
+      return isVerifiedUser() &&
+        request.auth.token.email is string &&
+        exists(/databases/$(database)/documents/coach_accounts/$(request.auth.token.email.lower()));
     }
 
     function isStr(val, minLen, maxLen) {
@@ -62,6 +72,16 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidCoachAccount(data) {
+      return data.keys().hasAll(['email', 'name', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'name', 'addedBy', 'createdAt']) &&
+        isStr(data.email, 5, 160) &&
+        data.email.matches('^[a-z0-9._\\-+]+@[a-z0-9.\\-]+\\.[a-z]{2,}$') &&
+        isStr(data.name, 2, 100) &&
+        isStr(data.addedBy, 1, 160) &&
+        data.createdAt is timestamp;
+    }
+
     function isValidUserProfile(data) {
       return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'updatedAt']) &&
         data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'updatedAt']) &&
@@ -80,7 +100,7 @@ service cloud.firestore {
           'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'memberCode', 'fullName', 'nickname', 'birthYear', 'gender',
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'gender',
           'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
           'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
         ]) &&
@@ -89,6 +109,7 @@ service cloud.firestore {
         isStr(data.fullName, 2, 100) &&
         isStr(data.nickname, 1, 40) &&
         data.birthYear is number && data.birthYear >= 1990 && data.birthYear <= 2026 &&
+        (!('birthDate' in data) || isStr(data.birthDate, 0, 20)) &&
         data.gender in ['Putra', 'Putri'] &&
         isProgramLevel(data.programLevel) &&
         isStr(data.groupName, 1, 60) &&
@@ -331,7 +352,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'requestType', 'applicantName', 'swimmerName', 'memberCode',
-          'programLevel', 'eventTitle', 'phone', 'email', 'notes', 'status',
+          'programLevel', 'eventTitle', 'birthDate', 'phone', 'email', 'notes', 'status',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -341,6 +362,7 @@ service cloud.firestore {
         isStr(data.memberCode, 0, 32) &&
         isProgramLevel(data.programLevel) &&
         isStr(data.eventTitle, 0, 120) &&
+        (!('birthDate' in data) || isStr(data.birthDate, 0, 20)) &&
         isStr(data.phone, 0, 30) &&
         isStr(data.email, 0, 160) &&
         isStr(data.notes, 0, 500) &&
@@ -382,6 +404,18 @@ service cloud.firestore {
       allow delete: if isValidId(userId) && isAdmin();
     }
 
+    // 1b. Registered Coach Google Accounts (Admin-managed allowlist)
+    match /coach_accounts/{coachEmail} {
+      allow get: if isCoachEmailId(coachEmail) && (
+        isAdmin() ||
+        (isVerifiedUser() && request.auth.token.email is string && coachEmail == request.auth.token.email.lower())
+      );
+      allow list: if isAdmin();
+      allow create: if isCoachEmailId(coachEmail) && isAdmin() && isValidCoachAccount(incoming()) && incoming().email == coachEmail && incoming().createdAt == request.time;
+      allow update: if isCoachEmailId(coachEmail) && isAdmin() && isValidCoachAccount(incoming()) && incoming().email == existing().email && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'addedBy']);
+      allow delete: if isCoachEmailId(coachEmail) && isAdmin();
+    }
+
     // 2. Private User Profiles (Self-assigned admin blocked)
     match /users/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
@@ -399,11 +433,16 @@ service cloud.firestore {
       allow get: if isValidId(memberId) && (existing().visibility == 'public' || isAdmin());
       allow list: if existing().visibility == 'public' || isAdmin();
       allow create: if isValidId(memberId) && isAdmin() && isValidMember(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isValidId(memberId) && isAdmin() && isValidMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
-        'memberCode', 'fullName', 'nickname', 'birthYear', 'gender',
-        'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
-        'sessionQuota', 'sessionUsed', 'visibility', 'updatedAt'
-      ]);
+      allow update: if isValidId(memberId) && isValidMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'gender',
+          'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
+          'sessionQuota', 'sessionUsed', 'visibility', 'updatedAt'
+        ])) ||
+        (isCoach() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'sessionUsed', 'updatedAt'
+        ]))
+      );
       allow delete: if isValidId(memberId) && isAdmin();
 
       // 3b. Isolated PII Private Contact & Medical Notes
@@ -442,8 +481,8 @@ service cloud.firestore {
     match /attendance/{attendanceId} {
       allow get: if isValidId(attendanceId) && (existing().visibility == 'public' || isAdmin());
       allow list: if existing().visibility == 'public' || isAdmin();
-      allow create: if isValidId(attendanceId) && isAdmin() && isValidAttendance(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
-      allow update: if isValidId(attendanceId) && isAdmin() && isValidAttendance(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+      allow create: if isValidId(attendanceId) && (isAdmin() || isCoach()) && isValidAttendance(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(attendanceId) && (isAdmin() || isCoach()) && isValidAttendance(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
         'memberCode', 'memberName', 'programLevel', 'sessionNumber',
         'totalSessions', 'sessionDate', 'status', 'materialCovered',
         'coachName', 'notes', 'visibility'
@@ -455,8 +494,8 @@ service cloud.firestore {
     match /evaluations/{evaluationId} {
       allow get: if isValidId(evaluationId) && (existing().visibility == 'public' || isAdmin());
       allow list: if existing().visibility == 'public' || isAdmin();
-      allow create: if isValidId(evaluationId) && isAdmin() && isValidEvaluation(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
-      allow update: if isValidId(evaluationId) && isAdmin() && isValidEvaluation(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+      allow create: if isValidId(evaluationId) && (isAdmin() || isCoach()) && isValidEvaluation(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(evaluationId) && (isAdmin() || isCoach()) && isValidEvaluation(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
         'memberCode', 'memberName', 'programLevel', 'period',
         'techniqueScore', 'enduranceScore', 'breathingScore', 'disciplineScore',
         'startTurnScore', 'recommendation', 'coachNotes', 'coachName',
@@ -541,7 +580,7 @@ service cloud.firestore {
       allow create: if isValidId(registrationId) && isVerifiedUser() && isValidRegistration(incoming()) && incoming().ownerId == request.auth.uid && incoming().status == 'Menunggu' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(registrationId) && isAdmin() && isValidRegistration(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
         'requestType', 'applicantName', 'swimmerName', 'memberCode',
-        'programLevel', 'eventTitle', 'phone', 'email', 'notes', 'status', 'updatedAt'
+        'programLevel', 'eventTitle', 'birthDate', 'phone', 'email', 'notes', 'status', 'updatedAt'
       ]);
       allow delete: if isValidId(registrationId) && isAdmin();
     }

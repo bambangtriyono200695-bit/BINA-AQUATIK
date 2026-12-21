@@ -27,12 +27,16 @@ import {
 interface EvaluationsViewProps {
   members: Member[];
   evaluations: Evaluation[];
+  isCoachOnly?: boolean;
+  coachDisplayName?: string;
   onRefreshData: () => Promise<void>;
 }
 
 export function EvaluationsView({
   members,
   evaluations,
+  isCoachOnly = false,
+  coachDisplayName,
   onRefreshData,
 }: EvaluationsViewProps) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -68,7 +72,7 @@ export function EvaluationsView({
         startTurnScore,
         recommendation,
         coachNotes,
-        coachName: member.coachName,
+        coachName: coachDisplayName || member.coachName,
         evaluatedDate,
       });
       setModalOpen(false);
@@ -181,31 +185,33 @@ export function EvaluationsView({
                   </p>
                 )}
 
-                <div className="flex items-center justify-between pt-2 border-t border-slate-100">
-                  {ev.recommendation === 'Siap Naik Kelas' && nextLvl ? (
+                {!isCoachOnly && (
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                    {ev.recommendation === 'Siap Naik Kelas' && nextLvl ? (
+                      <button
+                        type="button"
+                        onClick={() => handlePromote(ev)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                      >
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        Promosikan ke {nextLvl}
+                      </button>
+                    ) : (
+                      <span />
+                    )}
                     <button
                       type="button"
-                      onClick={() => handlePromote(ev)}
-                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+                      onClick={async () => {
+                        if (!confirm(`Hapus rapor ${ev.memberName}?`)) return;
+                        await deleteEvaluation(ev.id);
+                        await onRefreshData();
+                      }}
+                      className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
                     >
-                      <ArrowUpRight className="w-3.5 h-3.5" />
-                      Promosikan ke {nextLvl}
+                      <Trash2 className="w-4 h-4" />
                     </button>
-                  ) : (
-                    <span />
-                  )}
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!confirm(`Hapus rapor ${ev.memberName}?`)) return;
-                      await deleteEvaluation(ev.id);
-                      await onRefreshData();
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
-                </div>
+                  </div>
+                )}
               </div>
             );
           })}

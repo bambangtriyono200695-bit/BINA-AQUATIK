@@ -16,12 +16,14 @@ import {
   type Coach,
   type CourseType,
   type EventStatus,
+  type Member,
   type ProgramLevel,
   type Registration,
   type Schedule,
   type SwimEvent,
 } from '../types/club';
 import {
+  approveNewMemberRegistration,
   deleteAnnouncement,
   deleteCoach,
   deleteEvent,
@@ -44,6 +46,7 @@ import {
 } from './UI';
 
 interface ClubInfoViewProps {
+  members: Member[];
   schedules: Schedule[];
   events: SwimEvent[];
   announcements: Announcement[];
@@ -56,6 +59,7 @@ interface ClubInfoViewProps {
 type ClubSubTab = 'jadwal' | 'event' | 'pengumuman' | 'pelatih' | 'pendaftaran' | 'pengaturan';
 
 export function ClubInfoView({
+  members,
   schedules,
   events,
   announcements,
@@ -66,6 +70,7 @@ export function ClubInfoView({
 }: ClubInfoViewProps) {
   const [subTab, setSubTab] = useState<ClubSubTab>('jadwal');
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [approvingId, setApprovingId] = useState<string | null>(null);
 
   // Schedule Modal
   const [schOpen, setSchOpen] = useState(false);
@@ -347,7 +352,9 @@ export function ClubInfoView({
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-900">{r.swimmerName}</p>
                         <p className="text-xs text-slate-500">
-                          {r.programLevel} {r.memberCode ? `· ${r.memberCode}` : ''}
+                          {r.programLevel}
+                          {r.memberCode ? ` · ${r.memberCode}` : ''}
+                          {r.birthDate ? ` · Lahir ${formatDateID(r.birthDate)}` : ''}
                         </p>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
@@ -364,23 +371,52 @@ export function ClubInfoView({
                             <>
                               <button
                                 type="button"
+                                disabled={approvingId === r.id}
                                 onClick={async () => {
-                                  await updateRegistrationStatus(r.id, 'Disetujui');
-                                  await onRefreshData();
+                                  if (approvingId) return;
+                                  setApprovingId(r.id);
+                                  setFeedback(null);
+                                  try {
+                                    if (r.requestType === 'Anggota Baru') {
+                                      const result = await approveNewMemberRegistration(
+                                        r,
+                                        members,
+                                        coaches
+                                      );
+                                      setFeedback(
+                                        result.created
+                                          ? `Pendaftaran disetujui. Anggota baru ${r.swimmerName} (${result.memberCode}) otomatis ditambahkan ke menu Anggota & Atlet.`
+                                          : `Pendaftaran ${r.swimmerName} sudah pernah disetujui sebelumnya (${result.memberCode}). Tidak ada data dobel dibuat.`
+                                      );
+                                    } else {
+                                      await updateRegistrationStatus(r.id, 'Disetujui');
+                                      setFeedback(`Pengajuan ${r.swimmerName} disetujui.`);
+                                    }
+                                    await onRefreshData();
+                                  } catch (err) {
+                                    setFeedback(
+                                      err instanceof Error
+                                        ? err.message
+                                        : 'Gagal menyetujui pendaftaran.'
+                                    );
+                                  } finally {
+                                    setApprovingId(null);
+                                  }
                                 }}
                                 title="Setujui"
-                                className="p-1.5 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
+                                className="p-1.5 text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-50 rounded-md cursor-pointer"
                               >
                                 <Check className="w-4 h-4" />
                               </button>
                               <button
                                 type="button"
+                                disabled={approvingId === r.id}
                                 onClick={async () => {
                                   await updateRegistrationStatus(r.id, 'Ditolak');
                                   await onRefreshData();
                                 }}
                                 title="Tolak"
-                                className="p-1.5 text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md cursor-pointer"
+                                className="p-1.5 text-rose-700 bg-rose-50 hover:bg-rose-100 disabled:opacity-50 rounded-md cursor-pointer"
                               >
                                 <X className="w-4 h-4" />
                               </button>

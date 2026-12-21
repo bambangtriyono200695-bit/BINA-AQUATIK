@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  Calendar,
   CalendarCheck,
   ClipboardCheck,
   LayoutDashboard,
@@ -9,6 +10,7 @@ import {
   Menu,
   Settings2,
   Timer,
+  UserCheck,
   Users,
   Wallet,
   Waves,
@@ -22,7 +24,9 @@ import {
 } from './lib/firebase';
 import {
   checkIsAdminUser,
+  checkIsCoachAccount,
   fetchClubMeta,
+  fetchCoachAccounts,
   fetchInvoices,
   fetchPublicAnnouncements,
   fetchPublicAttendance,
@@ -40,6 +44,7 @@ import type {
   Attendance,
   ClubMeta,
   Coach,
+  CoachAccount,
   Evaluation,
   Invoice,
   Member,
@@ -57,24 +62,31 @@ import { PbRecordsView } from './components/PbRecordsView';
 import { EvaluationsView } from './components/EvaluationsView';
 import { FinanceView } from './components/FinanceView';
 import { ClubInfoView } from './components/ClubInfoView';
+import { CoachAccountsView } from './components/CoachAccountsView';
+import { CoachSchedulesView } from './components/CoachSchedulesView';
 
 type AppView =
   | 'portal'
   | 'dashboard'
+  | 'schedules'
   | 'members'
   | 'attendance'
   | 'pb'
   | 'evaluations'
   | 'finance'
-  | 'club';
+  | 'club'
+  | 'coachAccounts';
 
 function ClubApp() {
   const [authReady, setAuthReady] = useState(false);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
+  const [isCoach, setIsCoach] = useState(false);
+  const [coachAccount, setCoachAccount] = useState<CoachAccount | null>(null);
   const [activeView, setActiveView] = useState<AppView>('portal');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
   // Club State
@@ -86,97 +98,128 @@ function ClubApp() {
   const [events, setEvents] = useState<SwimEvent[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [coaches, setCoaches] = useState<Coach[]>([]);
+  const [coachAccounts, setCoachAccounts] = useState<CoachAccount[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
   const [clubMeta, setClubMeta] = useState<ClubMeta | null>(null);
 
-  // Auth listener
+  // Auth listener — never block UI or public data loading on profile upsert
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, async (user) => {
+    const unsub = onAuthStateChanged(auth, (user) => {
       setCurrentUser(user);
       if (user) {
         const emailMatch =
           user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL;
-        const staffDoc = await checkIsAdminUser(user.uid);
-        const adminFlag = emailMatch || staffDoc;
-        setIsAdmin(adminFlag);
+        if (emailMatch) setIsAdmin(true);
+        checkIsAdminUser(user.uid)
+          .then((staffDoc) => setIsAdmin(emailMatch || staffDoc))
+          .catch(() => setIsAdmin(emailMatch));
         if (user.emailVerified && user.email) {
-          await upsertUserProfile({
+          checkIsCoachAccount(user.email)
+            .then((acc) => {
+              setCoachAccount(acc);
+              setIsCoach(Boolean(acc));
+            })
+            .catch(() => {
+              setCoachAccount(null);
+              setIsCoach(false);
+            });
+          upsertUserProfile({
             uid: user.uid,
             email: user.email,
             displayName: user.displayName || 'Orang Tua',
-          });
+          }).catch(() => {});
+        } else {
+          setCoachAccount(null);
+          setIsCoach(false);
         }
       } else {
         setIsAdmin(false);
+        setIsCoach(false);
+        setCoachAccount(null);
       }
       setAuthReady(true);
     });
     return unsub;
   }, []);
 
-  const loadAllData = useCallback(async () => {
+  const loadPublicData = useCallback(async () => {
     setLoadingData(true);
-    try {
-      const [
-        mbrs,
-        pbs,
-        atts,
-        evls,
-        schs,
-        evts,
-        anns,
-        cchs,
-        meta,
-      ] = await Promise.all([
-        fetchPublicMembers(),
-        fetchPublicPbRecords(),
-        fetchPublicAttendance(),
-        fetchPublicEvaluations(),
-        fetchPublicSchedules(),
-        fetchPublicEvents(),
-        fetchPublicAnnouncements(),
-        fetchPublicCoaches(),
-        fetchClubMeta(),
-      ]);
+    setLoadError(null);
+    const results = await Promise.allSettled([
+      fetchPublicMembers(),
+      fetchPublicPbRecords(),
+      fetchPublicAttendance(),
+      fetchPublicEvaluations(),
+      fetchPublicSchedules(),
+      fetchPublicEvents(),
+      fetchPublicAnnouncements(),
+      fetchPublicCoaches(),
+      fetchClubMeta(),
+    ]);
 
-      setMembers(mbrs);
-      setPbRecords(pbs);
-      setAttendance(atts);
-      setEvaluations(evls);
-      setSchedules(schs);
-      setEvents(evts);
-      setAnnouncements(anns);
-      setCoaches(cchs);
-      setClubMeta(meta);
+    if (results[0].status === 'fulfilled') setMembers(results[0].value);
+    if (results[1].status === 'fulfilled') setPbRecords(results[1].value);
+    if (results[2].status === 'fulfilled') setAttendance(results[2].value);
+    if (results[3].status === 'fulfilled') setEvaluations(results[3].value);
+    if (results[4].status === 'fulfilled') setSchedules(results[4].value);
+    if (results[5].status === 'fulfilled') setEvents(results[5].value);
+    if (results[6].status === 'fulfilled') setAnnouncements(results[6].value);
+    if (results[7].status === 'fulfilled') setCoaches(results[7].value);
+    if (results[8].status === 'fulfilled') setClubMeta(results[8].value);
 
-      if (currentUser && currentUser.emailVerified) {
-        const [invs, regs] = await Promise.all([
-          fetchInvoices({
-            isAdmin,
-            userEmail: currentUser.email?.toLowerCase() || null,
-            userId: currentUser.uid,
-          }),
-          fetchRegistrations({
-            isAdmin,
-            userId: currentUser.uid,
-          }),
-        ]);
-        setInvoices(invs);
-        setRegistrations(regs);
-      } else {
-        setInvoices([]);
-        setRegistrations([]);
-      }
-    } finally {
-      setLoadingData(false);
+    const anyFailed = results.some((r) => r.status === 'rejected');
+    if (anyFailed && results[0].status === 'rejected') {
+      setLoadError('Sebagian data belum bisa dimuat dari server. Periksa koneksi internet lalu tekan Muat Ulang.');
     }
-  }, [currentUser, isAdmin]);
+    setLoadingData(false);
+  }, []);
 
+  const loadPrivateData = useCallback(async () => {
+    if (!currentUser || !currentUser.emailVerified) {
+      setInvoices([]);
+      setRegistrations([]);
+      setCoachAccounts([]);
+      return;
+    }
+    // Coaches cannot view SPP, keuangan, pendaftaran, or coach allowlist
+    if (!isAdmin && isCoach) {
+      setInvoices([]);
+      setRegistrations([]);
+      setCoachAccounts([]);
+      return;
+    }
+    const [invRes, regRes, coachAccRes] = await Promise.allSettled([
+      fetchInvoices({
+        isAdmin,
+        userEmail: currentUser.email?.toLowerCase() || null,
+        userId: currentUser.uid,
+      }),
+      fetchRegistrations({
+        isAdmin,
+        userId: currentUser.uid,
+      }),
+      isAdmin ? fetchCoachAccounts() : Promise.resolve([]),
+    ]);
+    if (invRes.status === 'fulfilled') setInvoices(invRes.value);
+    if (regRes.status === 'fulfilled') setRegistrations(regRes.value);
+    if (coachAccRes.status === 'fulfilled') setCoachAccounts(coachAccRes.value);
+  }, [currentUser, isAdmin, isCoach]);
+
+  const loadAllData = useCallback(async () => {
+    await Promise.all([loadPublicData(), loadPrivateData()]);
+  }, [loadPublicData, loadPrivateData]);
+
+  // Load public club data immediately on mount (0ms delay)
+  useEffect(() => {
+    loadPublicData();
+  }, [loadPublicData]);
+
+  // Load private invoices/registrations once auth resolves
   useEffect(() => {
     if (!authReady) return;
-    loadAllData();
-  }, [authReady, loadAllData]);
+    loadPrivateData();
+  }, [authReady, loadPrivateData]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -189,32 +232,84 @@ function ClubApp() {
     }
   };
 
+  const handleCoachSignIn = async (forcePopup = false) => {
+    setAuthError(null);
+    try {
+      let user = currentUser;
+      if (!user || forcePopup) {
+        const cred = await signInWithGoogle();
+        user = cred.user;
+      }
+      if (!user) return;
+      const emailMatch =
+        user.emailVerified && user.email === BOOTSTRAPPED_ADMIN_EMAIL;
+      const adminDoc = await checkIsAdminUser(user.uid).catch(() => false);
+      if (emailMatch || adminDoc) {
+        setIsAdmin(true);
+        switchView('dashboard');
+        return;
+      }
+      const acc =
+        user.emailVerified && user.email
+          ? await checkIsCoachAccount(user.email)
+          : null;
+      if (acc) {
+        setCoachAccount(acc);
+        setIsCoach(true);
+        switchView('schedules');
+      } else {
+        setCoachAccount(null);
+        setIsCoach(false);
+        setActiveView('portal');
+        setAuthError(
+          'Akun ini belum diberi akses pelatih. Hubungi admin Bina Aquatik SC.'
+        );
+      }
+    } catch (err) {
+      setAuthError(
+        err instanceof Error ? 'Login Google dibatalkan atau gagal.' : 'Gagal masuk.'
+      );
+    }
+  };
+
   const handleSignOut = async () => {
+    setAuthError(null);
     await signOutUser();
     setActiveView('portal');
   };
 
-  const navItems: { id: AppView; label: string; icon: React.ReactNode; adminOnly?: boolean }[] = [
-    { id: 'portal', label: 'Portal Orang Tua', icon: <Waves className="w-4 h-4" /> },
-    { id: 'dashboard', label: 'Ringkasan Klub', icon: <LayoutDashboard className="w-4 h-4" />, adminOnly: true },
-    { id: 'members', label: 'Anggota & Atlet', icon: <Users className="w-4 h-4" />, adminOnly: true },
-    { id: 'attendance', label: 'Absensi & Sesi', icon: <CalendarCheck className="w-4 h-4" />, adminOnly: true },
-    { id: 'pb', label: 'Catatan PB', icon: <Timer className="w-4 h-4" />, adminOnly: true },
-    { id: 'evaluations', label: 'Evaluasi & Rapor', icon: <ClipboardCheck className="w-4 h-4" />, adminOnly: true },
-    { id: 'finance', label: 'Keuangan & SPP', icon: <Wallet className="w-4 h-4" />, adminOnly: true },
-    { id: 'club', label: 'Jadwal & Klub', icon: <Settings2 className="w-4 h-4" />, adminOnly: true },
+  const isCoachOnly = isCoach && !isAdmin;
+  const showSidebarLayout = isAdmin || isCoach;
+
+  const navItems: {
+    id: AppView;
+    label: string;
+    icon: React.ReactNode;
+    roles: ('public' | 'admin' | 'coach')[];
+  }[] = [
+    { id: 'portal', label: 'Portal Orang Tua', icon: <Waves className="w-4 h-4" />, roles: ['public', 'admin', 'coach'] },
+    { id: 'dashboard', label: 'Ringkasan Klub', icon: <LayoutDashboard className="w-4 h-4" />, roles: ['admin'] },
+    { id: 'schedules', label: 'Jadwal Latihan', icon: <Calendar className="w-4 h-4" />, roles: ['coach'] },
+    { id: 'members', label: 'Anggota & Atlet', icon: <Users className="w-4 h-4" />, roles: ['admin', 'coach'] },
+    { id: 'attendance', label: 'Absensi & Sesi', icon: <CalendarCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
+    { id: 'pb', label: 'Catatan PB', icon: <Timer className="w-4 h-4" />, roles: ['admin'] },
+    { id: 'evaluations', label: isCoachOnly ? 'Penilaian & Catatan' : 'Evaluasi & Rapor', icon: <ClipboardCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
+    { id: 'finance', label: 'Keuangan & SPP', icon: <Wallet className="w-4 h-4" />, roles: ['admin'] },
+    { id: 'club', label: 'Jadwal & Klub', icon: <Settings2 className="w-4 h-4" />, roles: ['admin'] },
+    { id: 'coachAccounts', label: 'Akun Pelatih', icon: <UserCheck className="w-4 h-4" />, roles: ['admin'] },
   ];
 
-  const visibleNav = navItems.filter((item) => !item.adminOnly || isAdmin);
+  const visibleNav = navItems.filter((item) => {
+    if (isAdmin) return item.roles.includes('admin');
+    if (isCoach) return item.roles.includes('coach');
+    return item.roles.includes('public');
+  });
 
   const switchView = (view: AppView) => {
     setActiveView(view);
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
-
-  // Show crisp public top-bar layout for parents OR full sidebar workspace for admin/pelatih
-  const showSidebarLayout = isAdmin;
 
   return (
     <div className="min-h-screen bg-[#F6F8FB] flex flex-col lg:flex-row">
@@ -256,7 +351,9 @@ function ClubApp() {
             {currentUser && (
               <div className="min-w-0">
                 <p className="text-xs font-semibold text-white truncate">
-                  {currentUser.displayName || 'Admin Klub'}
+                  {isCoachOnly
+                    ? coachAccount?.name || currentUser.displayName || 'Pelatih'
+                    : currentUser.displayName || 'Admin Klub'}
                 </p>
                 <p className="text-[11px] text-slate-400 truncate">
                   {currentUser.email}
@@ -302,7 +399,7 @@ function ClubApp() {
 
           {/* Zone 2: Clean Text Nav Links */}
           <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
-            {showSidebarLayout ? (
+            {isAdmin ? (
               <>
                 <button
                   type="button"
@@ -340,6 +437,44 @@ function ClubApp() {
                   Catatan PB
                 </button>
               </>
+            ) : isCoachOnly ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => switchView('portal')}
+                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'portal' ? 'text-sky-700 font-semibold' : ''}`}
+                >
+                  Portal Orang Tua
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchView('schedules')}
+                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'schedules' ? 'text-sky-700 font-semibold' : ''}`}
+                >
+                  Jadwal Latihan
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchView('members')}
+                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'members' ? 'text-sky-700 font-semibold' : ''}`}
+                >
+                  Anggota
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchView('attendance')}
+                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'attendance' ? 'text-sky-700 font-semibold' : ''}`}
+                >
+                  Absensi
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchView('evaluations')}
+                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'evaluations' ? 'text-sky-700 font-semibold' : ''}`}
+                >
+                  Penilaian
+                </button>
+              </>
             ) : (
               <>
                 <a href="#cek-data-anak" className="hover:text-slate-900 transition-colors whitespace-nowrap shrink-0">
@@ -356,36 +491,68 @@ function ClubApp() {
             )}
           </nav>
 
-          {/* Zone 3: 1 Primary Action */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Primary Action */}
+          <div className="flex items-center gap-2 shrink-0">
             {currentUser ? (
               showSidebarLayout ? (
                 <button
                   type="button"
-                  onClick={() => switchView(activeView === 'portal' ? 'dashboard' : 'portal')}
+                  onClick={() =>
+                    switchView(
+                      activeView === 'portal'
+                        ? isAdmin
+                          ? 'dashboard'
+                          : 'schedules'
+                        : 'portal'
+                    )
+                  }
                   className="px-4 py-2 text-xs font-semibold text-white bg-sky-600 rounded-lg hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  {activeView === 'portal' ? 'Panel Admin' : 'Lihat Portal Wali'}
+                  {activeView === 'portal'
+                    ? isAdmin
+                      ? 'Panel Admin'
+                      : 'Panel Pelatih'
+                    : 'Lihat Portal Wali'}
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleSignOut}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <LogOut className="w-3.5 h-3.5" />
-                  Keluar
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => handleCoachSignIn(false)}
+                    className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-700 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <UserCheck className="w-3.5 h-3.5" />
+                    Login Pelatih
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Keluar
+                  </button>
+                </>
               )
             ) : (
-              <button
-                type="button"
-                onClick={handleSignIn}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 rounded-lg hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                Masuk Google
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => handleCoachSignIn(false)}
+                  className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-700 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <UserCheck className="w-3.5 h-3.5" />
+                  Login Pelatih
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSignIn}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-sky-600 rounded-lg hover:bg-sky-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  Masuk Google
+                </button>
+              </>
             )}
           </div>
         </header>
@@ -439,22 +606,38 @@ function ClubApp() {
         {/* Main Viewport */}
         <main className="flex-1 w-full max-w-[1280px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
           {authError && (
-            <div className="mb-4 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-800">
-              {authError}
+            <div className="mb-4 p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-800 flex flex-wrap items-center justify-between gap-2">
+              <span>{authError}</span>
+              {currentUser && !isAdmin && !isCoach && (
+                <button
+                  type="button"
+                  onClick={() => handleCoachSignIn(true)}
+                  className="px-2.5 py-1 bg-white border border-rose-300 rounded-md text-xs font-semibold text-rose-800 hover:bg-rose-100 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Ganti Akun Google
+                </button>
+              )}
             </div>
           )}
 
-          {loadingData && members.length === 0 ? (
-            <div className="space-y-4">
-              <div className="h-44 bg-white border border-slate-200 rounded-xl animate-pulse" />
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                <div className="h-28 bg-white border border-slate-200 rounded-xl animate-pulse" />
-                <div className="h-28 bg-white border border-slate-200 rounded-xl animate-pulse" />
-                <div className="h-28 bg-white border border-slate-200 rounded-xl animate-pulse" />
-              </div>
+          {loadError && (
+            <div className="mb-4 p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs font-medium text-amber-900 flex items-center justify-between gap-3">
+              <span>{loadError}</span>
+              <button
+                type="button"
+                onClick={loadAllData}
+                className="px-3 py-1 bg-white border border-amber-300 rounded-md text-xs font-semibold hover:bg-amber-100 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Muat Ulang
+              </button>
             </div>
-          ) : (
-            <>
+          )}
+
+          {loadingData && members.length === 0 && (
+            <p className="mb-3 text-xs text-slate-500">Menyinkronkan data terbaru dari server...</p>
+          )}
+
+          <>
               {activeView === 'portal' && (
                 <ParentPortalView
                   members={members}
@@ -497,18 +680,25 @@ function ClubApp() {
                 />
               )}
 
-              {activeView === 'members' && isAdmin && (
+              {activeView === 'schedules' && (isCoach || isAdmin) && (
+                <CoachSchedulesView schedules={schedules} />
+              )}
+
+              {activeView === 'members' && (isAdmin || isCoach) && (
                 <MembersView
                   members={members}
                   coaches={coaches}
+                  readOnly={isCoachOnly}
                   onRefreshData={loadAllData}
                 />
               )}
 
-              {activeView === 'attendance' && isAdmin && (
+              {activeView === 'attendance' && (isAdmin || isCoach) && (
                 <AttendanceView
                   members={members}
                   attendance={attendance}
+                  isCoachOnly={isCoachOnly}
+                  coachDisplayName={isCoachOnly ? coachAccount?.name || currentUser?.displayName || undefined : undefined}
                   onRefreshData={loadAllData}
                 />
               )}
@@ -521,10 +711,12 @@ function ClubApp() {
                 />
               )}
 
-              {activeView === 'evaluations' && isAdmin && (
+              {activeView === 'evaluations' && (isAdmin || isCoach) && (
                 <EvaluationsView
                   members={members}
                   evaluations={evaluations}
+                  isCoachOnly={isCoachOnly}
+                  coachDisplayName={isCoachOnly ? coachAccount?.name || currentUser?.displayName || undefined : undefined}
                   onRefreshData={loadAllData}
                 />
               )}
@@ -539,6 +731,7 @@ function ClubApp() {
 
               {activeView === 'club' && isAdmin && (
                 <ClubInfoView
+                  members={members}
                   schedules={schedules}
                   events={events}
                   announcements={announcements}
@@ -548,15 +741,33 @@ function ClubApp() {
                   onRefreshData={loadAllData}
                 />
               )}
+
+              {activeView === 'coachAccounts' && isAdmin && (
+                <CoachAccountsView
+                  coachAccounts={coachAccounts}
+                  adminEmail={currentUser?.email || ''}
+                  onRefreshData={loadAllData}
+                />
+              )}
             </>
-          )}
         </main>
 
         {/* Quiet Footer */}
         <footer className="no-print border-t border-slate-200 bg-white px-4 sm:px-6 lg:px-8 py-5 mt-8">
           <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
             <p>© {new Date().getFullYear()} {clubMeta?.clubName || 'Bina Aquatik SC'} · Pembinaan Renang Pemula hingga Atlet</p>
-            <p>{clubMeta?.poolAddress || 'Sistem Administrasi & Portal Orang Tua Online'}</p>
+            <div className="flex items-center gap-4">
+              {!isAdmin && !isCoach && (
+                <button
+                  type="button"
+                  onClick={() => handleCoachSignIn(false)}
+                  className="text-sky-700 hover:underline font-medium cursor-pointer"
+                >
+                  Login Pelatih
+                </button>
+              )}
+              <p>{clubMeta?.poolAddress || 'Sistem Administrasi & Portal Orang Tua Online'}</p>
+            </div>
           </div>
         </footer>
       </div>

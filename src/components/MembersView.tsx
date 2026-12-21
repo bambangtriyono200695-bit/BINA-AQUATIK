@@ -40,10 +40,16 @@ import {
 interface MembersViewProps {
   members: Member[];
   coaches: Coach[];
+  readOnly?: boolean;
   onRefreshData: () => Promise<void>;
 }
 
-export function MembersView({ members, coaches, onRefreshData }: MembersViewProps) {
+export function MembersView({
+  members,
+  coaches,
+  readOnly = false,
+  onRefreshData,
+}: MembersViewProps) {
   const [search, setSearch] = useState('');
   const [levelFilter, setLevelFilter] = useState<'Semua' | ProgramLevel>('Semua');
   const [statusFilter, setStatusFilter] = useState<'Semua' | MemberStatus>('Semua');
@@ -223,13 +229,17 @@ export function MembersView({ members, coaches, onRefreshData }: MembersViewProp
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Data Anggota &amp; Atlet</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Kelola perenang kelas Pemula, Lanjutan, Pra-Atlet, hingga Skuad Atlet serta kontak wali privat.
+            {readOnly
+              ? 'Daftar perenang kelas Pemula, Lanjutan, Pra-Atlet, hingga Skuad Atlet (akses lihat untuk pelatih).'
+              : 'Kelola perenang kelas Pemula, Lanjutan, Pra-Atlet, hingga Skuad Atlet serta kontak wali privat.'}
           </p>
         </div>
-        <button type="button" onClick={openAdd} className={primaryBtnClass}>
-          <Plus className="w-4 h-4" />
-          Tambah Anggota
-        </button>
+        {!readOnly && (
+          <button type="button" onClick={openAdd} className={primaryBtnClass}>
+            <Plus className="w-4 h-4" />
+            Tambah Anggota
+          </button>
+        )}
       </div>
 
       {feedback && (
@@ -285,12 +295,18 @@ export function MembersView({ members, coaches, onRefreshData }: MembersViewProp
         <EmptyState
           icon={<Users className="w-5 h-5" />}
           title="Belum Ada Data Anggota"
-          description="Tambahkan perenang kelas Pemula hingga Atlet untuk mulai mencatat pertemuan, PB, evaluasi, dan tagihan SPP."
+          description={
+            readOnly
+              ? 'Belum ada data perenang yang sesuai filter pencarian.'
+              : 'Tambahkan perenang kelas Pemula hingga Atlet untuk mulai mencatat pertemuan, PB, evaluasi, dan tagihan SPP.'
+          }
           action={
-            <button type="button" onClick={openAdd} className={primaryBtnClass}>
-              <Plus className="w-4 h-4" />
-              Tambah Anggota Pertama
-            </button>
+            !readOnly ? (
+              <button type="button" onClick={openAdd} className={primaryBtnClass}>
+                <Plus className="w-4 h-4" />
+                Tambah Anggota Pertama
+              </button>
+            ) : undefined
           }
         />
       ) : (
@@ -305,7 +321,9 @@ export function MembersView({ members, coaches, onRefreshData }: MembersViewProp
                   <th className="text-left font-semibold px-4 py-3">Pelatih</th>
                   <th className="text-right font-semibold px-4 py-3">Kuota Sesi</th>
                   <th className="text-left font-semibold px-4 py-3">Status</th>
-                  <th className="text-right font-semibold px-4 py-3">Aksi</th>
+                  {!readOnly && (
+                    <th className="text-right font-semibold px-4 py-3">Aksi</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -344,44 +362,46 @@ export function MembersView({ members, coaches, onRefreshData }: MembersViewProp
                       <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
                         <span className={statusTextColor(m.status)}>{m.status}</span>
                       </td>
-                      <td className="px-4 py-3">
-                        <div className="flex items-center justify-end gap-1">
-                          {nextLvl && (
+                      {!readOnly && (
+                        <td className="px-4 py-3">
+                          <div className="flex items-center justify-end gap-1">
+                            {nextLvl && (
+                              <button
+                                type="button"
+                                onClick={() => handlePromote(m)}
+                                title={`Naikkan ke ${nextLvl}`}
+                                className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                              >
+                                <ArrowUpRight className="w-4 h-4" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => handlePromote(m)}
-                              title={`Naikkan ke ${nextLvl}`}
-                              className="p-1.5 text-slate-500 hover:text-emerald-700 hover:bg-emerald-50 rounded-md transition-colors cursor-pointer"
+                              onClick={() => openPrivateContact(m)}
+                              title="Kontak Wali Privat (PII)"
+                              className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-md transition-colors cursor-pointer"
                             >
-                              <ArrowUpRight className="w-4 h-4" />
+                              <Lock className="w-4 h-4" />
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => openPrivateContact(m)}
-                            title="Kontak Wali Privat (PII)"
-                            className="p-1.5 text-slate-500 hover:text-sky-700 hover:bg-sky-50 rounded-md transition-colors cursor-pointer"
-                          >
-                            <Lock className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openEdit(m)}
-                            title="Edit Anggota"
-                            className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
-                          >
-                            <Pencil className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDelete(m)}
-                            title="Hapus Anggota"
-                            className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </div>
-                      </td>
+                            <button
+                              type="button"
+                              onClick={() => openEdit(m)}
+                              title="Edit Anggota"
+                              className="p-1.5 text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-md transition-colors cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(m)}
+                              title="Hapus Anggota"
+                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md transition-colors cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </td>
+                      )}
                     </tr>
                   );
                 })}

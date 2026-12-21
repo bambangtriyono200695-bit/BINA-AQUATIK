@@ -20,6 +20,7 @@ import {
   type Attendance,
   type ClubMeta,
   type Coach,
+  type CoachAccount,
   type Evaluation,
   type Invoice,
   type Member,
@@ -44,6 +45,60 @@ export async function checkIsAdminUser(uid: string): Promise<boolean> {
     return snap.exists();
   } catch {
     return false;
+  }
+}
+
+export async function checkIsCoachAccount(email: string): Promise<CoachAccount | null> {
+  const cleanEmail = email.trim().toLowerCase();
+  if (!cleanEmail) return null;
+  try {
+    const snap = await getDoc(doc(db, 'coach_accounts', cleanEmail));
+    if (!snap.exists()) return null;
+    return { id: snap.id, ...(snap.data() as Omit<CoachAccount, 'id'>) };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchCoachAccounts(): Promise<CoachAccount[]> {
+  try {
+    const q = query(collection(db, 'coach_accounts'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CoachAccount, 'id'>) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'coach_accounts');
+  }
+}
+
+export async function addCoachAccount(input: {
+  email: string;
+  name: string;
+  addedBy: string;
+}): Promise<string> {
+  const cleanEmail = clampStr(input.email.toLowerCase(), 160);
+  const cleanName = clampStr(input.name, 100);
+  const cleanAddedBy = clampStr(input.addedBy, 160);
+  try {
+    await setDoc(doc(db, 'coach_accounts', cleanEmail), {
+      email: cleanEmail,
+      name: cleanName,
+      addedBy: cleanAddedBy,
+      createdAt: serverTimestamp(),
+    });
+    return cleanEmail;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `coach_accounts/${cleanEmail}`);
+  }
+}
+
+export async function deleteCoachAccount(email: string): Promise<void> {
+  const cleanEmail = email.trim().toLowerCase();
+  try {
+    await deleteDoc(doc(db, 'coach_accounts', cleanEmail));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `coach_accounts/${cleanEmail}`);
   }
 }
 
@@ -748,6 +803,7 @@ export async function submitRegistration(
   input: Omit<Registration, 'id' | 'status' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   const id = makeId('reg');
+  const birthDate = clampStr(input.birthDate || '', 20);
   try {
     await setDoc(doc(db, 'registrations', id), {
       ownerId: input.ownerId,
@@ -757,6 +813,7 @@ export async function submitRegistration(
       memberCode: sanitizeMemberCode(input.memberCode),
       programLevel: input.programLevel,
       eventTitle: clampStr(input.eventTitle, 120),
+      ...(birthDate ? { birthDate } : {}),
       phone: clampStr(input.phone, 30),
       email: clampStr(input.email.toLowerCase(), 160),
       notes: clampStr(input.notes, 500),
@@ -781,6 +838,111 @@ export async function updateRegistrationStatus(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `registrations/${id}`);
+  }
+}
+
+function generateNextMemberCode(existingMembers: Member[]): string {
+  const year = new Date().getFullYear();
+  const prefix = `BA-${year}-`;
+  let maxNum = 0;
+  for (const m of existingMembers) {
+    const match = m.memberCode.match(/(\d+)$/);
+    if (match) {
+      const n = parseInt(match[1], 10);
+      if (Number.isFinite(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `${prefix}${String(maxNum + 1).padStart(3, '0')}`;
+}
+
+/**
+ * Approve an "Anggota Baru" registration idempotently:
+ * uses deterministic member ID `mbr_${reg.id}` so approving again never creates a duplicate member.
+ */
+export async function approveNewMemberRegistration(
+  reg: Registration,
+  existingMembers: Member[],
+  coaches: Coach[]
+): Promise<{ created: boolean; memberCode: string }> {
+  const memberId = `mbr_${reg.id}`;
+  const memberRef = doc(db, 'members', memberId);
+
+  try {
+    const existingSnap = await getDoc(memberRef);
+    if (existingSnap.exists()) {
+      const existingCode = String(existingSnap.data()?.memberCode || reg.memberCode || '');
+      if (reg.status !== 'Disetujui') {
+        await updateDoc(doc(db, 'registrations', reg.id), {
+          status: 'Disetujui',
+          memberCode: existingCode,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return { created: false, memberCode: existingCode };
+    }
+
+    const memberCode = sanitizeMemberCode(generateNextMemberCode(existingMembers));
+    const birthDate = clampStr(reg.birthDate || '', 20);
+    const parsedYear = birthDate ? parseInt(birthDate.slice(0, 4), 10) : NaN;
+    const birthYear =
+      Number.isFinite(parsedYear) && parsedYear >= 1990 && parsedYear <= 2026
+        ? parsedYear
+        : 2016;
+    const fullName = clampStr(reg.swimmerName, 100);
+    const nickname = clampStr(fullName.split(/\s+/)[0] || fullName, 40);
+    const level = reg.programLevel;
+    const groupName =
+      level === 'Pemula'
+        ? 'Pemula Dasar'
+        : level === 'Lanjutan'
+          ? 'Lanjutan Reguler'
+          : level === 'Pra-Atlet'
+            ? 'Pra-Atlet KU'
+            : 'Skuad Atlet Utama';
+    const coachName = clampStr(coaches[0]?.name || 'Coach Rina Sari', 80);
+    const joinDate = new Date().toISOString().slice(0, 10);
+    const sessionQuota = level === 'Pemula' ? 8 : level === 'Lanjutan' ? 12 : 0;
+
+    await setDoc(memberRef, {
+      memberCode,
+      fullName,
+      nickname,
+      birthYear,
+      ...(birthDate ? { birthDate } : {}),
+      gender: 'Putra',
+      programLevel: level,
+      groupName,
+      coachName,
+      joinDate,
+      status: 'Aktif',
+      sessionQuota,
+      sessionUsed: 0,
+      visibility: 'public',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    await setDoc(doc(db, 'members', memberId, 'private', 'contact'), {
+      memberId,
+      parentName: clampStr(reg.applicantName, 100),
+      parentPhone: clampStr(reg.phone, 30),
+      parentEmail: clampStr(reg.email.toLowerCase(), 160),
+      parentUserId: clampStr(reg.ownerId, 128),
+      address: '',
+      emergencyContact: clampStr(reg.phone, 120),
+      medicalNotes: '',
+      updatedAt: serverTimestamp(),
+    });
+
+    await updateDoc(doc(db, 'registrations', reg.id), {
+      status: 'Disetujui',
+      memberCode,
+      updatedAt: serverTimestamp(),
+    });
+
+    return { created: true, memberCode };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `registrations/${reg.id}`);
   }
 }
 

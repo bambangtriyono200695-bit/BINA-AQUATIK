@@ -107,10 +107,12 @@ export function ParentPortalView({
   const [regCode, setRegCode] = useState('');
   const [regLevel, setRegLevel] = useState<ProgramLevel>('Pemula');
   const [regEvent, setRegEvent] = useState('');
+  const [regBirthDate, setRegBirthDate] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regNotes, setRegNotes] = useState('');
   const [regBusy, setRegBusy] = useState(false);
   const [regFeedback, setRegFeedback] = useState<string | null>(null);
+  const [regSubmittedSuccess, setRegSubmittedSuccess] = useState(false);
 
   // Payment Confirmation Modal
   const [payInvoice, setPayInvoice] = useState<Invoice | null>(null);
@@ -220,8 +222,10 @@ export function ParentPortalView({
     setRegCode(type === 'Tautan Wali' && activeMember ? activeMember.memberCode : '');
     setRegLevel(activeMember?.programLevel || 'Pemula');
     setRegEvent(eventTitle);
+    setRegBirthDate('');
     setRegNotes('');
     setRegFeedback(null);
+    setRegSubmittedSuccess(false);
     setRegModalOpen(true);
   };
 
@@ -232,6 +236,10 @@ export function ParentPortalView({
       setRegFeedback('Mohon lengkapi nama orang tua dan nama perenang.');
       return;
     }
+    if (regType === 'Anggota Baru' && !regBirthDate) {
+      setRegFeedback('Mohon pilih Tanggal Lahir Perenang.');
+      return;
+    }
     setRegBusy(true);
     setRegFeedback(null);
     try {
@@ -240,18 +248,20 @@ export function ParentPortalView({
         requestType: regType,
         applicantName: regApplicant,
         swimmerName: regSwimmer,
-        memberCode: regCode,
+        memberCode: regType === 'Anggota Baru' ? '' : regCode,
         programLevel: regLevel,
         eventTitle: regEvent,
+        birthDate: regType === 'Anggota Baru' ? regBirthDate : '',
         phone: regPhone,
         email: currentUser.email || '',
         notes: regNotes,
       });
-      setRegFeedback('Permohonan terkirim. Admin Bina Aquatik SC akan segera memverifikasi.');
+      setRegFeedback('Pendaftaran berhasil terkirim. Menunggu persetujuan admin Bina Aquatik SC.');
+      setRegSubmittedSuccess(true);
       setRegSwimmer('');
+      setRegBirthDate('');
       setRegNotes('');
       await onRefreshData();
-      setTimeout(() => setRegModalOpen(false), 1200);
     } catch (err) {
       setRegFeedback(err instanceof Error ? err.message : 'Gagal mengirim pendaftaran.');
     } finally {
@@ -1111,7 +1121,13 @@ export function ParentPortalView({
               <FieldLabel required>Jenis Pengajuan</FieldLabel>
               <select
                 value={regType}
-                onChange={(e) => setRegType(e.target.value as RegistrationType)}
+                onChange={(e) => {
+                  const nextType = e.target.value as RegistrationType;
+                  setRegType(nextType);
+                  if (nextType === 'Anggota Baru') setRegCode('');
+                  setRegSubmittedSuccess(false);
+                  setRegFeedback(null);
+                }}
                 className={inputClass}
               >
                 <option value="Anggota Baru">Anggota Baru</option>
@@ -1157,16 +1173,30 @@ export function ParentPortalView({
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel>Kode Anggota (jika sudah terdaftar)</FieldLabel>
-              <input
-                type="text"
-                placeholder="BA-2026-001"
-                value={regCode}
-                onChange={(e) => setRegCode(e.target.value)}
-                className={inputClass}
-              />
-            </div>
+            {regType === 'Anggota Baru' ? (
+              <div>
+                <FieldLabel required>Tanggal Lahir Perenang</FieldLabel>
+                <input
+                  type="date"
+                  required
+                  max={new Date().toISOString().slice(0, 10)}
+                  value={regBirthDate}
+                  onChange={(e) => setRegBirthDate(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+            ) : (
+              <div>
+                <FieldLabel>Kode Anggota (jika sudah terdaftar)</FieldLabel>
+                <input
+                  type="text"
+                  placeholder="BA-2026-001"
+                  value={regCode}
+                  onChange={(e) => setRegCode(e.target.value)}
+                  className={inputClass}
+                />
+              </div>
+            )}
             <div>
               <FieldLabel>Nomor WhatsApp</FieldLabel>
               <input
@@ -1203,19 +1233,33 @@ export function ParentPortalView({
           </div>
 
           {regFeedback && (
-            <p className="text-xs font-medium text-sky-800 bg-sky-50 border border-sky-200 rounded-lg px-3 py-2">
+            <p
+              className={`text-xs font-medium rounded-lg px-3 py-2 border ${
+                regSubmittedSuccess
+                  ? 'text-emerald-800 bg-emerald-50 border-emerald-200'
+                  : 'text-sky-800 bg-sky-50 border-sky-200'
+              }`}
+            >
               {regFeedback}
             </p>
           )}
 
           <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={() => setRegModalOpen(false)} className={secondaryBtnClass}>
-              Batal
-            </button>
-            <button type="submit" disabled={regBusy} className={primaryBtnClass}>
-              <Send className="w-4 h-4" />
-              {regBusy ? 'Mengirim...' : 'Kirim Permohonan'}
-            </button>
+            {regSubmittedSuccess ? (
+              <button type="button" onClick={() => setRegModalOpen(false)} className={primaryBtnClass}>
+                Tutup
+              </button>
+            ) : (
+              <>
+                <button type="button" onClick={() => setRegModalOpen(false)} className={secondaryBtnClass}>
+                  Batal
+                </button>
+                <button type="submit" disabled={regBusy} className={primaryBtnClass}>
+                  <Send className="w-4 h-4" />
+                  {regBusy ? 'Mengirim...' : 'Kirim Permohonan'}
+                </button>
+              </>
+            )}
           </div>
         </form>
       </Modal>

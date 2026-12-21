@@ -35,6 +35,7 @@
         "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "nickname": { "type": "string", "minLength": 1, "maxLength": 40 },
         "birthYear": { "type": "number" },
+        "birthDate": { "type": "string", "maxLength": 20 },
         "gender": { "type": "string", "enum": ["Putra", "Putri"] },
         "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "groupName": { "type": "string", "minLength": 1, "maxLength": 60 },
@@ -327,6 +328,7 @@
         "memberCode": { "type": "string", "maxLength": 32 },
         "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "eventTitle": { "type": "string", "maxLength": 120 },
+        "birthDate": { "type": "string", "maxLength": 20 },
         "phone": { "type": "string", "maxLength": 30 },
         "email": { "type": "string", "maxLength": 160 },
         "notes": { "type": "string", "maxLength": 500 },
@@ -363,12 +365,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["clubName", "poolAddress", "bankInfo", "adminContact", "seeded", "updatedAt"]
+    },
+    "CoachAccount": {
+      "title": "CoachAccount",
+      "description": "Registered Google email allowlist for coach-only access.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 160 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "addedBy": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "name", "addedBy", "createdAt"]
     }
   },
   "firestore": {
     "/admins/{userId}": {
       "schema": { "$ref": "#/entities/AdminRole" },
       "description": "Authorized admin and coach UID records."
+    },
+    "/coach_accounts/{coachEmail}": {
+      "schema": { "$ref": "#/entities/CoachAccount" },
+      "description": "Admin-managed Google email allowlist granting restricted coach access."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

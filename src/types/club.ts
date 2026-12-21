@@ -29,6 +29,7 @@ export interface Member {
   fullName: string;
   nickname: string;
   birthYear: number;
+  birthDate?: string;
   gender: MemberGender;
   programLevel: ProgramLevel;
   groupName: string;
@@ -197,6 +198,7 @@ export interface Registration {
   memberCode: string;
   programLevel: ProgramLevel;
   eventTitle: string;
+  birthDate?: string;
   phone: string;
   email: string;
   notes: string;
@@ -212,6 +214,14 @@ export interface ClubMeta {
   adminContact: string;
   seeded: boolean;
   updatedAt?: Timestamp | null;
+}
+
+export interface CoachAccount {
+  id: string;
+  email: string;
+  name: string;
+  addedBy: string;
+  createdAt?: Timestamp | null;
 }
 
 export const CLUB_IMAGES = {
