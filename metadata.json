@@ -1,0 +1,6 @@
+{
+  "name": "Bina Aquatik SC - Administrasi & Portal Orang Tua",
+  "description": "Sistem administrasi klub renang online lengkap untuk Bina Aquatik SC dari kelas Pemula hingga Atlet, dilengkapi Portal Orang Tua untuk cek PB tiap event, progres pertemuan, rapor evaluasi, jadwal, dan SPP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

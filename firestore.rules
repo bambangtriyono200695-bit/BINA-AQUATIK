@@ -1,0 +1,559 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'bambangtriyono200695@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isProgramLevel(val) {
+      return val in ['Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet'];
+    }
+
+    function isMemberExists(memberId) {
+      return isValidId(memberId) && exists(/databases/$(database)/documents/members/$(memberId));
+    }
+
+    // --- Entity Validation Blueprints (Pillar 2) ---
+    function isValidAdminRole(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.displayName, 1, 100) &&
+        data.role in ['admin', 'pelatih'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == request.auth.uid &&
+        isStr(data.email, 3, 160) &&
+        isStr(data.displayName, 1, 100) &&
+        data.role in ['parent', 'pelatih', 'admin'] &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll([
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'gender',
+          'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
+          'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'gender',
+          'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
+          'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        isStr(data.memberCode, 3, 32) &&
+        data.memberCode.matches('^[A-Z0-9\\-]+$') &&
+        isStr(data.fullName, 2, 100) &&
+        isStr(data.nickname, 1, 40) &&
+        data.birthYear is number && data.birthYear >= 1990 && data.birthYear <= 2026 &&
+        data.gender in ['Putra', 'Putri'] &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.groupName, 1, 60) &&
+        isStr(data.coachName, 1, 80) &&
+        isStr(data.joinDate, 4, 20) &&
+        data.status in ['Aktif', 'Cuti', 'Nonaktif'] &&
+        data.sessionQuota is number && data.sessionQuota >= 0 && data.sessionQuota <= 1000 &&
+        data.sessionUsed is number && data.sessionUsed >= 0 && data.sessionUsed <= 1000 &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMemberPrivate(data) {
+      return data.keys().hasAll([
+          'memberId', 'parentName', 'parentPhone', 'parentEmail',
+          'parentUserId', 'address', 'emergencyContact', 'medicalNotes', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'parentName', 'parentPhone', 'parentEmail',
+          'parentUserId', 'address', 'emergencyContact', 'medicalNotes', 'updatedAt'
+        ]) &&
+        isValidId(data.memberId) &&
+        isStr(data.parentName, 0, 100) &&
+        isStr(data.parentPhone, 0, 30) &&
+        isStr(data.parentEmail, 0, 160) &&
+        isStr(data.parentUserId, 0, 128) &&
+        isStr(data.address, 0, 250) &&
+        isStr(data.emergencyContact, 0, 120) &&
+        isStr(data.medicalNotes, 0, 300) &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPbRecord(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberCode', 'memberName', 'programLevel',
+          'stroke', 'distance', 'eventName', 'course', 'timeStr', 'timeMs',
+          'isOfficialPB', 'meetName', 'meetDate', 'notes', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberCode', 'memberName', 'programLevel',
+          'stroke', 'distance', 'eventName', 'course', 'timeStr', 'timeMs',
+          'isOfficialPB', 'meetName', 'meetDate', 'notes', 'visibility', 'createdAt'
+        ]) &&
+        isValidId(data.memberId) &&
+        isStr(data.memberCode, 3, 32) &&
+        isStr(data.memberName, 2, 100) &&
+        isProgramLevel(data.programLevel) &&
+        data.stroke in ['Bebas', 'Punggung', 'Dada', 'Kupu-Kupu', 'Ganti Perorangan'] &&
+        data.distance is number && data.distance >= 15 && data.distance <= 1500 &&
+        isStr(data.eventName, 3, 80) &&
+        data.course in ['SCM (25m)', 'LCM (50m)'] &&
+        isStr(data.timeStr, 4, 16) &&
+        data.timeMs is number && data.timeMs > 0 && data.timeMs <= 3600000 &&
+        data.isOfficialPB is bool &&
+        isStr(data.meetName, 2, 120) &&
+        isStr(data.meetDate, 4, 20) &&
+        isStr(data.notes, 0, 250) &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberCode', 'memberName', 'programLevel',
+          'sessionNumber', 'totalSessions', 'sessionDate', 'status',
+          'materialCovered', 'coachName', 'notes', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberCode', 'memberName', 'programLevel',
+          'sessionNumber', 'totalSessions', 'sessionDate', 'status',
+          'materialCovered', 'coachName', 'notes', 'visibility', 'createdAt'
+        ]) &&
+        isValidId(data.memberId) &&
+        isStr(data.memberCode, 3, 32) &&
+        isStr(data.memberName, 2, 100) &&
+        isProgramLevel(data.programLevel) &&
+        data.sessionNumber is number && data.sessionNumber >= 0 && data.sessionNumber <= 1000 &&
+        data.totalSessions is number && data.totalSessions >= 0 && data.totalSessions <= 1000 &&
+        isStr(data.sessionDate, 4, 20) &&
+        data.status in ['Hadir', 'Izin', 'Sakit', 'Alfa'] &&
+        isStr(data.materialCovered, 0, 160) &&
+        isStr(data.coachName, 0, 80) &&
+        isStr(data.notes, 0, 250) &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidEvaluation(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberCode', 'memberName', 'programLevel', 'period',
+          'techniqueScore', 'enduranceScore', 'breathingScore', 'disciplineScore',
+          'startTurnScore', 'recommendation', 'coachNotes', 'coachName',
+          'evaluatedDate', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberCode', 'memberName', 'programLevel', 'period',
+          'techniqueScore', 'enduranceScore', 'breathingScore', 'disciplineScore',
+          'startTurnScore', 'recommendation', 'coachNotes', 'coachName',
+          'evaluatedDate', 'visibility', 'createdAt'
+        ]) &&
+        isValidId(data.memberId) &&
+        isStr(data.memberCode, 3, 32) &&
+        isStr(data.memberName, 2, 100) &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.period, 2, 60) &&
+        data.techniqueScore is number && data.techniqueScore >= 0 && data.techniqueScore <= 100 &&
+        data.enduranceScore is number && data.enduranceScore >= 0 && data.enduranceScore <= 100 &&
+        data.breathingScore is number && data.breathingScore >= 0 && data.breathingScore <= 100 &&
+        data.disciplineScore is number && data.disciplineScore >= 0 && data.disciplineScore <= 100 &&
+        data.startTurnScore is number && data.startTurnScore >= 0 && data.startTurnScore <= 100 &&
+        data.recommendation in ['Lanjutkan Level Saat Ini', 'Siap Naik Kelas', 'Fokus Persiapan Lomba', 'Perlu Pendampingan Ekstra'] &&
+        isStr(data.coachNotes, 0, 500) &&
+        isStr(data.coachName, 1, 80) &&
+        isStr(data.evaluatedDate, 4, 20) &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidInvoice(data) {
+      return data.keys().hasAll([
+          'invoiceNumber', 'memberId', 'memberCode', 'memberName', 'programLevel',
+          'parentUserId', 'parentEmail', 'title', 'category', 'period', 'amount',
+          'dueDate', 'status', 'paymentMethod', 'paidDate', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'invoiceNumber', 'memberId', 'memberCode', 'memberName', 'programLevel',
+          'parentUserId', 'parentEmail', 'title', 'category', 'period', 'amount',
+          'dueDate', 'status', 'paymentMethod', 'paidDate', 'notes', 'createdAt', 'updatedAt'
+        ]) &&
+        isStr(data.invoiceNumber, 3, 40) &&
+        isValidId(data.memberId) &&
+        isStr(data.memberCode, 3, 32) &&
+        isStr(data.memberName, 2, 100) &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.parentUserId, 0, 128) &&
+        isStr(data.parentEmail, 0, 160) &&
+        isStr(data.title, 3, 120) &&
+        data.category in ['SPP Bulanan', 'Paket Pertemuan', 'Biaya Lomba', 'Perlengkapan', 'Pendaftaran'] &&
+        isStr(data.period, 1, 40) &&
+        data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
+        isStr(data.dueDate, 4, 20) &&
+        data.status in ['Belum Bayar', 'Menunggu Verifikasi', 'Lunas'] &&
+        isStr(data.paymentMethod, 0, 60) &&
+        isStr(data.paidDate, 0, 20) &&
+        isStr(data.notes, 0, 300) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'title', 'programLevel', 'dayOfWeek', 'startTime', 'endTime',
+          'poolLocation', 'laneInfo', 'coachName', 'visibility', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'programLevel', 'dayOfWeek', 'startTime', 'endTime',
+          'poolLocation', 'laneInfo', 'coachName', 'visibility', 'updatedAt'
+        ]) &&
+        isStr(data.title, 2, 100) &&
+        data.programLevel in ['Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet', 'Semua Level'] &&
+        isStr(data.dayOfWeek, 2, 40) &&
+        isStr(data.startTime, 4, 10) &&
+        isStr(data.endTime, 4, 10) &&
+        isStr(data.poolLocation, 2, 100) &&
+        isStr(data.laneInfo, 1, 60) &&
+        isStr(data.coachName, 1, 80) &&
+        data.visibility == 'public' &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidEvent(data) {
+      return data.keys().hasAll([
+          'title', 'organizer', 'location', 'eventDate', 'registrationDeadline',
+          'course', 'status', 'entryFee', 'categories', 'notes', 'visibility', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'organizer', 'location', 'eventDate', 'registrationDeadline',
+          'course', 'status', 'entryFee', 'categories', 'notes', 'visibility', 'updatedAt'
+        ]) &&
+        isStr(data.title, 3, 120) &&
+        isStr(data.organizer, 2, 100) &&
+        isStr(data.location, 2, 120) &&
+        isStr(data.eventDate, 4, 20) &&
+        isStr(data.registrationDeadline, 4, 20) &&
+        data.course in ['SCM (25m)', 'LCM (50m)'] &&
+        data.status in ['Buka Pendaftaran', 'Segera', 'Selesai'] &&
+        data.entryFee is number && data.entryFee >= 0 && data.entryFee <= 50000000 &&
+        data.categories is list && data.categories.size() <= 15 &&
+        (data.categories.size() == 0 || data.categories[0] is string) &&
+        isStr(data.notes, 0, 400) &&
+        data.visibility == 'public' &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAnnouncement(data) {
+      return data.keys().hasAll([
+          'title', 'category', 'content', 'authorName', 'isPinned',
+          'targetLevel', 'publishedDate', 'visibility', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'category', 'content', 'authorName', 'isPinned',
+          'targetLevel', 'publishedDate', 'visibility', 'createdAt'
+        ]) &&
+        isStr(data.title, 3, 120) &&
+        data.category in ['Jadwal', 'Kejuaraan', 'Administrasi', 'Umum'] &&
+        isStr(data.content, 5, 1500) &&
+        isStr(data.authorName, 2, 80) &&
+        data.isPinned is bool &&
+        data.targetLevel in ['Semua Level', 'Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet'] &&
+        isStr(data.publishedDate, 4, 20) &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidCoach(data) {
+      return data.keys().hasAll([
+          'name', 'role', 'license', 'specialization', 'experienceYears',
+          'bio', 'visibility', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'name', 'role', 'license', 'specialization', 'experienceYears',
+          'bio', 'visibility', 'updatedAt'
+        ]) &&
+        isStr(data.name, 2, 80) &&
+        isStr(data.role, 2, 80) &&
+        isStr(data.license, 2, 100) &&
+        isStr(data.specialization, 2, 120) &&
+        data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
+        isStr(data.bio, 0, 300) &&
+        data.visibility == 'public' &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidRegistration(data) {
+      return data.keys().hasAll([
+          'ownerId', 'requestType', 'applicantName', 'swimmerName', 'memberCode',
+          'programLevel', 'eventTitle', 'phone', 'email', 'notes', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'requestType', 'applicantName', 'swimmerName', 'memberCode',
+          'programLevel', 'eventTitle', 'phone', 'email', 'notes', 'status',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.requestType in ['Anggota Baru', 'Daftar Lomba', 'Tautan Wali'] &&
+        isStr(data.applicantName, 2, 100) &&
+        isStr(data.swimmerName, 2, 100) &&
+        isStr(data.memberCode, 0, 32) &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.eventTitle, 0, 120) &&
+        isStr(data.phone, 0, 30) &&
+        isStr(data.email, 0, 160) &&
+        isStr(data.notes, 0, 500) &&
+        data.status in ['Menunggu', 'Disetujui', 'Ditolak'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClubMeta(data) {
+      return data.keys().hasAll([
+          'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+        ]) &&
+        isStr(data.clubName, 2, 100) &&
+        isStr(data.poolAddress, 0, 200) &&
+        isStr(data.bankInfo, 0, 160) &&
+        isStr(data.adminContact, 0, 100) &&
+        data.seeded is bool &&
+        data.updatedAt is timestamp;
+    }
+
+    function isLinkedParentForInvoice() {
+      return isVerifiedUser() && (
+        (existing().parentUserId != '' && existing().parentUserId == request.auth.uid) ||
+        (existing().parentEmail != '' && existing().parentEmail == request.auth.token.email)
+      );
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Admins & Coaches Allowlist
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || isOwner(userId));
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isAdmin() && isValidAdminRole(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(userId) && isAdmin() && isValidAdminRole(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'role']);
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 2. Private User Profiles (Self-assigned admin blocked)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && isValidUserProfile(incoming()) && incoming().role == 'parent' && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId) && isValidUserProfile(incoming()) && incoming().updatedAt == request.time && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'role', 'updatedAt'])) ||
+        (isOwner(userId) && isVerifiedUser() && incoming().uid == existing().uid && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'updatedAt']))
+      );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // 3. Members (Non-PII Athletic Directory - Online Parent Portal Readable)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(memberId) && isAdmin() && isValidMember(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(memberId) && isAdmin() && isValidMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'memberCode', 'fullName', 'nickname', 'birthYear', 'gender',
+        'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
+        'sessionQuota', 'sessionUsed', 'visibility', 'updatedAt'
+      ]);
+      allow delete: if isValidId(memberId) && isAdmin();
+
+      // 3b. Isolated PII Private Contact & Medical Notes
+      match /private/{docId} {
+        allow get: if isValidId(memberId) && isValidId(docId) && (
+          isAdmin() ||
+          (isVerifiedUser() && (
+            (existing().parentUserId != '' && existing().parentUserId == request.auth.uid) ||
+            (existing().parentEmail != '' && existing().parentEmail == request.auth.token.email)
+          ))
+        );
+        allow list: if isAdmin();
+        allow create: if isValidId(memberId) && isValidId(docId) && isAdmin() && isValidMemberPrivate(incoming()) && incoming().memberId == memberId && incoming().updatedAt == request.time && isMemberExists(memberId);
+        allow update: if isValidId(memberId) && isValidId(docId) && isAdmin() && isValidMemberPrivate(incoming()) && incoming().memberId == existing().memberId && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+          'parentName', 'parentPhone', 'parentEmail', 'parentUserId',
+          'address', 'emergencyContact', 'medicalNotes', 'updatedAt'
+        ]);
+        allow delete: if isValidId(memberId) && isValidId(docId) && isAdmin();
+      }
+    }
+
+    // 4. Personal Best & Race Records (Non-PII)
+    match /pb_records/{recordId} {
+      allow get: if isValidId(recordId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(recordId) && isAdmin() && isValidPbRecord(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(recordId) && isAdmin() && isValidPbRecord(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+        'memberCode', 'memberName', 'programLevel', 'stroke', 'distance',
+        'eventName', 'course', 'timeStr', 'timeMs', 'isOfficialPB',
+        'meetName', 'meetDate', 'notes', 'visibility'
+      ]);
+      allow delete: if isValidId(recordId) && isAdmin();
+    }
+
+    // 5. Attendance & Beginner Session Pertemuan Log (Non-PII)
+    match /attendance/{attendanceId} {
+      allow get: if isValidId(attendanceId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(attendanceId) && isAdmin() && isValidAttendance(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(attendanceId) && isAdmin() && isValidAttendance(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+        'memberCode', 'memberName', 'programLevel', 'sessionNumber',
+        'totalSessions', 'sessionDate', 'status', 'materialCovered',
+        'coachName', 'notes', 'visibility'
+      ]);
+      allow delete: if isValidId(attendanceId) && isAdmin();
+    }
+
+    // 6. Coach Evaluations & Report Cards (Non-PII)
+    match /evaluations/{evaluationId} {
+      allow get: if isValidId(evaluationId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(evaluationId) && isAdmin() && isValidEvaluation(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(evaluationId) && isAdmin() && isValidEvaluation(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+        'memberCode', 'memberName', 'programLevel', 'period',
+        'techniqueScore', 'enduranceScore', 'breathingScore', 'disciplineScore',
+        'startTurnScore', 'recommendation', 'coachNotes', 'coachName',
+        'evaluatedDate', 'visibility'
+      ]);
+      allow delete: if isValidId(evaluationId) && isAdmin();
+    }
+
+    // 7. Financial Invoices (SPP & Packages - Strictly Parent/Admin)
+    match /invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && (isAdmin() || isLinkedParentForInvoice());
+      allow list: if isAdmin() || isLinkedParentForInvoice();
+      allow create: if isValidId(invoiceId) && isAdmin() && isValidInvoice(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(invoiceId) && isValidInvoice(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'invoiceNumber', 'memberCode', 'memberName', 'programLevel',
+          'parentUserId', 'parentEmail', 'title', 'category', 'period',
+          'amount', 'dueDate', 'status', 'paymentMethod', 'paidDate', 'notes', 'updatedAt'
+        ])) ||
+        (isLinkedParentForInvoice() &&
+          existing().status == 'Belum Bayar' &&
+          incoming().status == 'Menunggu Verifikasi' &&
+          incoming().amount == existing().amount &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentMethod', 'notes', 'updatedAt'])
+        )
+      );
+      allow delete: if isValidId(invoiceId) && isAdmin();
+    }
+
+    // 8. Training Schedules (Public)
+    match /schedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(scheduleId) && isAdmin() && isValidSchedule(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(scheduleId) && isAdmin() && isValidSchedule(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'title', 'programLevel', 'dayOfWeek', 'startTime', 'endTime',
+        'poolLocation', 'laneInfo', 'coachName', 'visibility', 'updatedAt'
+      ]);
+      allow delete: if isValidId(scheduleId) && isAdmin();
+    }
+
+    // 9. Competitions & Events (Public)
+    match /events/{eventId} {
+      allow get: if isValidId(eventId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(eventId) && isAdmin() && isValidEvent(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId) && isAdmin() && isValidEvent(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'title', 'organizer', 'location', 'eventDate', 'registrationDeadline',
+        'course', 'status', 'entryFee', 'categories', 'notes', 'visibility', 'updatedAt'
+      ]);
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // 10. Announcements (Public)
+    match /announcements/{announcementId} {
+      allow get: if isValidId(announcementId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(announcementId) && isAdmin() && isValidAnnouncement(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(announcementId) && isAdmin() && isValidAnnouncement(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+        'title', 'category', 'content', 'authorName', 'isPinned',
+        'targetLevel', 'publishedDate', 'visibility'
+      ]);
+      allow delete: if isValidId(announcementId) && isAdmin();
+    }
+
+    // 11. Coaching Staff Directory (Public)
+    match /coaches/{coachId} {
+      allow get: if isValidId(coachId) && (existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(coachId) && isAdmin() && isValidCoach(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(coachId) && isAdmin() && isValidCoach(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'name', 'role', 'license', 'specialization', 'experienceYears',
+        'bio', 'visibility', 'updatedAt'
+      ]);
+      allow delete: if isValidId(coachId) && isAdmin();
+    }
+
+    // 12. Online Registrations (Parent Submissions - Strictly Owner/Admin)
+    match /registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid);
+      allow create: if isValidId(registrationId) && isVerifiedUser() && isValidRegistration(incoming()) && incoming().ownerId == request.auth.uid && incoming().status == 'Menunggu' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(registrationId) && isAdmin() && isValidRegistration(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'requestType', 'applicantName', 'swimmerName', 'memberCode',
+        'programLevel', 'eventTitle', 'phone', 'email', 'notes', 'status', 'updatedAt'
+      ]);
+      allow delete: if isValidId(registrationId) && isAdmin();
+    }
+
+    // 13. Club Meta & Seed Sentinel
+    match /club_meta/{docId} {
+      allow get: if isValidId(docId);
+      allow create: if isValidId(docId) && isAdmin() && isValidClubMeta(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && isAdmin() && isValidClubMeta(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+      ]);
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+  }
+}

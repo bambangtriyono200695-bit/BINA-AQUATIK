@@ -1,0 +1,426 @@
+{
+  "entities": {
+    "AdminRole": {
+      "title": "AdminRole",
+      "description": "Trusted role assignment document for club admins and coaches.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["admin", "pelatih"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Signed-in user account profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["parent", "pelatih", "admin"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "role", "updatedAt"]
+    },
+    "Member": {
+      "title": "Member",
+      "description": "Non-PII athletic member record accessible in the online parent portal.",
+      "type": "object",
+      "properties": {
+        "memberCode": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "fullName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "nickname": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "birthYear": { "type": "number" },
+        "gender": { "type": "string", "enum": ["Putra", "Putri"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "groupName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "coachName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "joinDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Aktif", "Cuti", "Nonaktif"] },
+        "sessionQuota": { "type": "number" },
+        "sessionUsed": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberCode",
+        "fullName",
+        "nickname",
+        "birthYear",
+        "gender",
+        "programLevel",
+        "groupName",
+        "coachName",
+        "joinDate",
+        "status",
+        "sessionQuota",
+        "sessionUsed",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberPrivateContact": {
+      "title": "MemberPrivateContact",
+      "description": "Isolated PII contact and medical notes for a member, restricted to linked parent or admin.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "parentName": { "type": "string", "maxLength": 100 },
+        "parentPhone": { "type": "string", "maxLength": 30 },
+        "parentEmail": { "type": "string", "maxLength": 160 },
+        "parentUserId": { "type": "string", "maxLength": 128 },
+        "address": { "type": "string", "maxLength": 250 },
+        "emergencyContact": { "type": "string", "maxLength": 120 },
+        "medicalNotes": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberId", "parentName", "parentPhone", "parentEmail", "parentUserId", "address", "emergencyContact", "medicalNotes", "updatedAt"]
+    },
+    "PbRecord": {
+      "title": "PbRecord",
+      "description": "Official and time-trial Personal Best swimming records per event.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "stroke": { "type": "string", "enum": ["Bebas", "Punggung", "Dada", "Kupu-Kupu", "Ganti Perorangan"] },
+        "distance": { "type": "number" },
+        "eventName": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "course": { "type": "string", "enum": ["SCM (25m)", "LCM (50m)"] },
+        "timeStr": { "type": "string", "minLength": 4, "maxLength": 16 },
+        "timeMs": { "type": "number" },
+        "isOfficialPB": { "type": "boolean" },
+        "meetName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "meetDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 250 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberId",
+        "memberCode",
+        "memberName",
+        "programLevel",
+        "stroke",
+        "distance",
+        "eventName",
+        "course",
+        "timeStr",
+        "timeMs",
+        "isOfficialPB",
+        "meetName",
+        "meetDate",
+        "notes",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "Attendance": {
+      "title": "Attendance",
+      "description": "Training session attendance and beginner class pertemuan progress log.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "sessionNumber": { "type": "number" },
+        "totalSessions": { "type": "number" },
+        "sessionDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Hadir", "Izin", "Sakit", "Alfa"] },
+        "materialCovered": { "type": "string", "maxLength": 160 },
+        "coachName": { "type": "string", "maxLength": 80 },
+        "notes": { "type": "string", "maxLength": 250 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberId",
+        "memberCode",
+        "memberName",
+        "programLevel",
+        "sessionNumber",
+        "totalSessions",
+        "sessionDate",
+        "status",
+        "materialCovered",
+        "coachName",
+        "notes",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "Evaluation": {
+      "title": "Evaluation",
+      "description": "Periodic coach report card and level promotion recommendation.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "period": { "type": "string", "maxLength": 60 },
+        "techniqueScore": { "type": "number" },
+        "enduranceScore": { "type": "number" },
+        "breathingScore": { "type": "number" },
+        "disciplineScore": { "type": "number" },
+        "startTurnScore": { "type": "number" },
+        "recommendation": { "type": "string", "enum": ["Lanjutkan Level Saat Ini", "Siap Naik Kelas", "Fokus Persiapan Lomba", "Perlu Pendampingan Ekstra"] },
+        "coachNotes": { "type": "string", "maxLength": 500 },
+        "coachName": { "type": "string", "maxLength": 80 },
+        "evaluatedDate": { "type": "string", "maxLength": 20 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberId",
+        "memberCode",
+        "memberName",
+        "programLevel",
+        "period",
+        "techniqueScore",
+        "enduranceScore",
+        "breathingScore",
+        "disciplineScore",
+        "startTurnScore",
+        "recommendation",
+        "coachNotes",
+        "coachName",
+        "evaluatedDate",
+        "visibility",
+        "createdAt"
+      ]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Tuition (SPP), beginner session package, and competition fee invoices.",
+      "type": "object",
+      "properties": {
+        "invoiceNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "parentUserId": { "type": "string", "maxLength": 128 },
+        "parentEmail": { "type": "string", "maxLength": 160 },
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["SPP Bulanan", "Paket Pertemuan", "Biaya Lomba", "Perlengkapan", "Pendaftaran"] },
+        "period": { "type": "string", "maxLength": 40 },
+        "amount": { "type": "number" },
+        "dueDate": { "type": "string", "maxLength": 20 },
+        "status": { "type": "string", "enum": ["Belum Bayar", "Menunggu Verifikasi", "Lunas"] },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "paidDate": { "type": "string", "maxLength": 20 },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "invoiceNumber",
+        "memberId",
+        "memberCode",
+        "memberName",
+        "programLevel",
+        "parentUserId",
+        "parentEmail",
+        "title",
+        "category",
+        "period",
+        "amount",
+        "dueDate",
+        "status",
+        "paymentMethod",
+        "paidDate",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Schedule": {
+      "title": "Schedule",
+      "description": "Weekly swimming pool training schedules for all levels.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet", "Semua Level"] },
+        "dayOfWeek": { "type": "string", "maxLength": 40 },
+        "startTime": { "type": "string", "maxLength": 10 },
+        "endTime": { "type": "string", "maxLength": 10 },
+        "poolLocation": { "type": "string", "maxLength": 100 },
+        "laneInfo": { "type": "string", "maxLength": 60 },
+        "coachName": { "type": "string", "maxLength": 80 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "programLevel", "dayOfWeek", "startTime", "endTime", "poolLocation", "laneInfo", "coachName", "visibility", "updatedAt"]
+    },
+    "SwimEvent": {
+      "title": "SwimEvent",
+      "description": "Swimming competitions, invitations, and internal time trials.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "organizer": { "type": "string", "maxLength": 100 },
+        "location": { "type": "string", "maxLength": 120 },
+        "eventDate": { "type": "string", "maxLength": 20 },
+        "registrationDeadline": { "type": "string", "maxLength": 20 },
+        "course": { "type": "string", "enum": ["SCM (25m)", "LCM (50m)"] },
+        "status": { "type": "string", "enum": ["Buka Pendaftaran", "Segera", "Selesai"] },
+        "entryFee": { "type": "number" },
+        "categories": { "type": "array", "description": "Up to 15 race event categories." },
+        "notes": { "type": "string", "maxLength": 400 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "organizer", "location", "eventDate", "registrationDeadline", "course", "status", "entryFee", "categories", "notes", "visibility", "updatedAt"]
+    },
+    "Announcement": {
+      "title": "Announcement",
+      "description": "Club announcements visible to all parents and athletes.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "category": { "type": "string", "enum": ["Jadwal", "Kejuaraan", "Administrasi", "Umum"] },
+        "content": { "type": "string", "minLength": 5, "maxLength": 1500 },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "isPinned": { "type": "boolean" },
+        "targetLevel": { "type": "string", "enum": ["Semua Level", "Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "publishedDate": { "type": "string", "maxLength": 20 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "category", "content", "authorName", "isPinned", "targetLevel", "publishedDate", "visibility", "createdAt"]
+    },
+    "Coach": {
+      "title": "Coach",
+      "description": "Public coach directory showing licenses and specializations.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "role": { "type": "string", "maxLength": 80 },
+        "license": { "type": "string", "maxLength": 100 },
+        "specialization": { "type": "string", "maxLength": 120 },
+        "experienceYears": { "type": "number" },
+        "bio": { "type": "string", "maxLength": 300 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "role", "license", "specialization", "experienceYears", "bio", "visibility", "updatedAt"]
+    },
+    "Registration": {
+      "title": "Registration",
+      "description": "Online registration requests for new members, race entries, or parent-child account linking.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "requestType": { "type": "string", "enum": ["Anggota Baru", "Daftar Lomba", "Tautan Wali"] },
+        "applicantName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "swimmerName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "memberCode": { "type": "string", "maxLength": 32 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "eventTitle": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "email": { "type": "string", "maxLength": 160 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["Menunggu", "Disetujui", "Ditolak"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "requestType",
+        "applicantName",
+        "swimmerName",
+        "memberCode",
+        "programLevel",
+        "eventTitle",
+        "phone",
+        "email",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ClubMeta": {
+      "title": "ClubMeta",
+      "description": "Club operational settings and public contact info.",
+      "type": "object",
+      "properties": {
+        "clubName": { "type": "string", "maxLength": 100 },
+        "poolAddress": { "type": "string", "maxLength": 200 },
+        "bankInfo": { "type": "string", "maxLength": 160 },
+        "adminContact": { "type": "string", "maxLength": 100 },
+        "seeded": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["clubName", "poolAddress", "bankInfo", "adminContact", "seeded", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{userId}": {
+      "schema": { "$ref": "#/entities/AdminRole" },
+      "description": "Authorized admin and coach UID records."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles."
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/Member" },
+      "description": "Non-PII athletic records for all swimmers from Pemula to Atlet."
+    },
+    "/members/{memberId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/MemberPrivateContact" },
+      "description": "Strictly isolated PII contact and medical records per member."
+    },
+    "/pb_records/{recordId}": {
+      "schema": { "$ref": "#/entities/PbRecord" },
+      "description": "Personal Best and event race time logs."
+    },
+    "/attendance/{attendanceId}": {
+      "schema": { "$ref": "#/entities/Attendance" },
+      "description": "Daily session attendance and beginner class pertemuan tracking."
+    },
+    "/evaluations/{evaluationId}": {
+      "schema": { "$ref": "#/entities/Evaluation" },
+      "description": "Coach evaluation reports and promotion recommendations."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "SPP, session packages, and competition fee invoices."
+    },
+    "/schedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/Schedule" },
+      "description": "Weekly training schedules per level."
+    },
+    "/events/{eventId}": {
+      "schema": { "$ref": "#/entities/SwimEvent" },
+      "description": "Competition calendar and time trial events."
+    },
+    "/announcements/{announcementId}": {
+      "schema": { "$ref": "#/entities/Announcement" },
+      "description": "Club announcements and notices."
+    },
+    "/coaches/{coachId}": {
+      "schema": { "$ref": "#/entities/Coach" },
+      "description": "Coaching staff profiles and licenses."
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/Registration" },
+      "description": "Online registration requests submitted by parents."
+    },
+    "/club_meta/{docId}": {
+      "schema": { "$ref": "#/entities/ClubMeta" },
+      "description": "Club public metadata and initialization sentinel."
+    }
+  }
+}
