@@ -1,6 +1,15 @@
 import type { Timestamp } from 'firebase/firestore';
 
-export type ProgramLevel = 'Pemula' | 'Lanjutan' | 'Pra-Atlet' | 'Atlet';
+export type ProgramLevel =
+  | 'Pemula'
+  | 'Reguler'
+  | 'Privat'
+  | 'Privat Istimewa'
+  | 'Lanjutan'
+  | 'Pra-Atlet'
+  | 'Atlet';
+export type SessionSlot = 'Pagi' | 'Siang' | 'Sore' | 'Malam';
+export type HonorScheme = 'per_atlet' | 'flat_sesi';
 export type MemberGender = 'Putra' | 'Putri';
 export type MemberStatus = 'Aktif' | 'Cuti' | 'Nonaktif';
 export type StrokeType = 'Bebas' | 'Punggung' | 'Dada' | 'Kupu-Kupu' | 'Ganti Perorangan';
@@ -17,7 +26,7 @@ export type InvoiceCategory =
   | 'Biaya Lomba'
   | 'Perlengkapan'
   | 'Pendaftaran';
-export type InvoiceStatus = 'Belum Bayar' | 'Menunggu Verifikasi' | 'Lunas';
+export type InvoiceStatus = 'Belum Bayar' | 'Menunggu Verifikasi' | 'Lunas' | 'Terlambat';
 export type EventStatus = 'Buka Pendaftaran' | 'Segera' | 'Selesai';
 export type AnnouncementCategory = 'Jadwal' | 'Kejuaraan' | 'Administrasi' | 'Umum';
 export type RegistrationType = 'Anggota Baru' | 'Daftar Lomba' | 'Tautan Wali';
@@ -30,6 +39,7 @@ export interface Member {
   nickname: string;
   birthYear: number;
   birthDate?: string;
+  firstPaymentDate?: string;
   gender: MemberGender;
   programLevel: ProgramLevel;
   groupName: string;
@@ -87,6 +97,8 @@ export interface Attendance {
   status: AttendanceStatus;
   materialCovered: string;
   coachName: string;
+  coachEmail?: string;
+  sessionSlot?: SessionSlot;
   notes: string;
   visibility: 'public';
   createdAt?: Timestamp | null;
@@ -185,8 +197,32 @@ export interface Coach {
   specialization: string;
   experienceYears: number;
   bio: string;
+  photoUrl?: string;
+  assignedLevels?: ProgramLevel[];
   visibility: 'public';
   updatedAt?: Timestamp | null;
+}
+
+export interface FeePackage {
+  id: string;
+  name: string;
+  sessionInfo: string;
+  price: number;
+  programLevel?: ProgramLevel | 'Semua Level';
+  description?: string;
+  sortOrder?: number;
+  visibility: 'public';
+  updatedAt?: Timestamp | null;
+}
+
+export interface GalleryVideo {
+  id: string;
+  title: string;
+  url: string;
+  platform: 'youtube' | 'instagram' | 'tiktok';
+  embedUrl: string;
+  visibility: 'public';
+  createdAt?: Timestamp | null;
 }
 
 export interface Registration {
@@ -199,6 +235,7 @@ export interface Registration {
   programLevel: ProgramLevel;
   eventTitle: string;
   birthDate?: string;
+  address?: string;
   phone: string;
   email: string;
   notes: string;
@@ -210,6 +247,8 @@ export interface Registration {
 export interface ClubMeta {
   clubName: string;
   poolAddress: string;
+  googleMapsUrl?: string;
+  whatsappNumber?: string;
   bankInfo: string;
   adminContact: string;
   seeded: boolean;
@@ -220,17 +259,136 @@ export interface CoachAccount {
   id: string;
   email: string;
   name: string;
+  assignedLevels?: ProgramLevel[];
+  honorRates?: Partial<Record<ProgramLevel, number>>;
   addedBy: string;
   createdAt?: Timestamp | null;
+}
+
+export interface ReportCardRatings {
+  freestyle: number;
+  breaststroke: number;
+  backstroke: number;
+  butterfly: number;
+  startTurn: number;
+  discipline: number;
+  spirit: number;
+  courage: number;
+}
+
+export interface ReportCardPb50m {
+  freestylePrev: string;
+  freestyleCurr: string;
+  breaststrokePrev: string;
+  breaststrokeCurr: string;
+  backstrokePrev: string;
+  backstrokeCurr: string;
+  butterflyPrev: string;
+  butterflyCurr: string;
+}
+
+export interface ReportCard {
+  id: string;
+  memberId: string;
+  memberCode: string;
+  memberName: string;
+  programLevel: ProgramLevel;
+  period: string;
+  periodStart: string;
+  periodEnd: string;
+  attendancePresent: number;
+  attendanceTotal: number;
+  ratings: ReportCardRatings;
+  pb50m: ReportCardPb50m;
+  coachNotes: string;
+  nextTargets: string;
+  coachName: string;
+  evaluatedDate: string;
+  visibility: 'public';
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
+export type HonorStatus = 'Belum Dibayar' | 'Sudah Dibayar';
+
+export interface CoachHonor {
+  id: string;
+  coachEmail: string;
+  coachName: string;
+  sessionDate: string;
+  sessionSlot?: SessionSlot;
+  dayName: string;
+  monthKey: string;
+  programLevel: ProgramLevel;
+  classLabel?: string;
+  scheme?: HonorScheme;
+  presentCount: number;
+  rate: number;
+  totalHonor: number;
+  status: HonorStatus;
+  paidDate: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
 }
 
 export const CLUB_IMAGES = {
   hero: '/src/assets/images/hero_bina_aquatik_1797838095519.jpg',
   pemula: '/src/assets/images/club_pemula_class_1797838096425.jpg',
   atlet: '/src/assets/images/club_atlet_race_1797838095945.jpg',
+  logo: '/basc-logo.png',
 };
 
-export const PROGRAM_LEVELS: ProgramLevel[] = ['Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet'];
+export const PRESTASI_IMAGES = {
+  utama: '/assets/aistudio/WhatsApp_Image_2026-12-22_at_23.18.43_168d4a0b.jpeg',
+  dua: '/assets/aistudio/WhatsApp_Image_2026-12-22_at_23.18.44_8b030500.jpeg',
+  tiga: '/assets/aistudio/WhatsApp_Image_2026-12-22_at_23.18.44__1__2aa4b4f1.jpeg',
+};
+
+export const PROGRAM_LEVELS: ProgramLevel[] = [
+  'Pemula',
+  'Reguler',
+  'Privat',
+  'Privat Istimewa',
+  'Lanjutan',
+  'Pra-Atlet',
+  'Atlet',
+];
+export const SESSION_SLOTS: SessionSlot[] = ['Pagi', 'Siang', 'Sore', 'Malam'];
+export const SPP_MONTHLY_LEVELS: ProgramLevel[] = ['Lanjutan', 'Pra-Atlet', 'Atlet'];
+export const PACKAGE_LEVELS: ProgramLevel[] = ['Pemula', 'Reguler', 'Privat', 'Privat Istimewa'];
+export const SPP_MONTHLY_AMOUNT = 250000;
+export const SPP_GRACE_DAYS = 5;
+export const SPP_LEAD_DAYS = 3;
+
+export const DEFAULT_HONOR_RATES: Record<ProgramLevel, number> = {
+  Pemula: 0,
+  Reguler: 35000,
+  Privat: 70000,
+  'Privat Istimewa': 100000,
+  Lanjutan: 0,
+  'Pra-Atlet': 50000,
+  Atlet: 50000,
+};
+
+export const PER_ATHLETE_HONOR_LEVELS: ProgramLevel[] = [
+  'Pemula',
+  'Reguler',
+  'Privat',
+  'Privat Istimewa',
+];
+export const FLAT_COMBINED_ATHLETE_LEVELS: ProgramLevel[] = ['Pra-Atlet', 'Atlet'];
+
+export function getHonorSchemeForLevel(level: ProgramLevel): HonorScheme {
+  return PER_ATHLETE_HONOR_LEVELS.includes(level) ? 'per_atlet' : 'flat_sesi';
+}
+
+export function isMonthlySppLevel(level: ProgramLevel): boolean {
+  return SPP_MONTHLY_LEVELS.includes(level);
+}
+
+export function isPackageLevel(level: ProgramLevel): boolean {
+  return PACKAGE_LEVELS.includes(level);
+}
 export const STROKES: StrokeType[] = [
   'Bebas',
   'Punggung',
@@ -352,3 +510,294 @@ export function getAgeGroup(birthYear: number): string {
   if (age <= 18) return 'KU I (16–18 th)';
   return 'Senior';
 }
+
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  if (!dateStr) return '';
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return dateStr;
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function getMonthRoutineDate(year: number, monthIndex: number, anchorDay: number): string {
+  const lastDay = new Date(year, monthIndex + 1, 0).getDate();
+  const day = Math.min(Math.max(1, anchorDay), lastDay);
+  return `${year}-${String(monthIndex + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+export function formatPeriodID(year: number, monthIndex: number): string {
+  const d = new Date(year, monthIndex, 1);
+  return d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+}
+
+/**
+ * Compute final payment deadline date (routine date + 5-day grace period).
+ */
+export function getGraceEndDate(routineDateStr: string): string {
+  return addDaysToDateStr(routineDateStr, SPP_GRACE_DAYS);
+}
+
+/**
+ * Effective invoice status: automatically marks unpaid invoices as 'Terlambat'
+ * once today is past routineDate + 5-day grace period.
+ */
+export function getEffectiveInvoiceStatus(inv: Pick<Invoice, 'status' | 'dueDate'>): InvoiceStatus {
+  if (inv.status === 'Lunas' || inv.status === 'Menunggu Verifikasi') return inv.status;
+  if (!inv.dueDate) return inv.status;
+  const today = new Date().toISOString().slice(0, 10);
+  const graceEnd = getGraceEndDate(inv.dueDate);
+  if (graceEnd && today > graceEnd) return 'Terlambat';
+  return inv.status === 'Terlambat' ? 'Terlambat' : 'Belum Bayar';
+}
+
+export function normalizeWhatsAppNumber(phone: string): string {
+  const digits = phone.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+  if (digits.startsWith('8')) return `62${digits}`;
+  return digits;
+}
+
+export function buildSessionReminderWaUrl(phone: string, member: Pick<Member, 'fullName' | 'programLevel' | 'sessionQuota' | 'sessionUsed'>): { url: string; message: string } {
+  const rem = Math.max(0, member.sessionQuota - member.sessionUsed);
+  const statusText =
+    rem === 0
+      ? `sudah habis (${member.sessionUsed}/${member.sessionQuota} sesi terpakai)`
+      : `tinggal ${rem} sesi lagi (${member.sessionUsed}/${member.sessionQuota} sesi terpakai)`;
+  const message =
+    `Halo Ayah/Bunda wali dari *${member.fullName}* (Kelas ${member.programLevel}).\n\n` +
+    `Kami dari *Bina Aquatik SC* menginformasikan bahwa kuota paket pertemuan renang ananda saat ini *${statusText}*.\n\n` +
+    `Agar jadwal latihan tetap berjalan lancar, mohon konfirmasi untuk perpanjangan paket pertemuan berikutnya. Terima kasih atas kepercayaan Ayah/Bunda.`;
+  const waNum = normalizeWhatsAppNumber(phone);
+  const url = waNum
+    ? `https://wa.me/${waNum}?text=${encodeURIComponent(message)}`
+    : `https://wa.me/?text=${encodeURIComponent(message)}`;
+  return { url, message };
+}
+
+export const REPORT_RATING_FIELDS: { key: keyof ReportCardRatings; label: string }[] = [
+  { key: 'freestyle', label: 'Gaya Bebas' },
+  { key: 'breaststroke', label: 'Gaya Dada' },
+  { key: 'backstroke', label: 'Gaya Punggung' },
+  { key: 'butterfly', label: 'Gaya Kupu-Kupu' },
+  { key: 'startTurn', label: 'Start & Putar Balik' },
+  { key: 'discipline', label: 'Disiplin' },
+  { key: 'spirit', label: 'Semangat' },
+  { key: 'courage', label: 'Keberanian' },
+];
+
+export function getDayNameID(dateStr: string): string {
+  if (!dateStr) return '-';
+  const d = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleDateString('id-ID', { weekday: 'long' });
+}
+
+export function getQuarterRange(year: number, quarter: 1 | 2 | 3 | 4): {
+  label: string;
+  start: string;
+  end: string;
+} {
+  const ranges: Record<1 | 2 | 3 | 4, { label: string; start: string; end: string }> = {
+    1: { label: `Jan–Mar ${year}`, start: `${year}-01-01`, end: `${year}-03-31` },
+    2: { label: `Apr–Jun ${year}`, start: `${year}-04-01`, end: `${year}-06-30` },
+    3: { label: `Jul–Sep ${year}`, start: `${year}-07-01`, end: `${year}-09-30` },
+    4: { label: `Okt–Des ${year}`, start: `${year}-10-01`, end: `${year}-12-31` },
+  };
+  return ranges[quarter];
+}
+
+export function getPbDiffInfo(prevStr: string, currStr: string): {
+  text: string;
+  faster: boolean;
+  slower: boolean;
+} | null {
+  const prevMs = parseSwimTimeToMs(prevStr);
+  const currMs = parseSwimTimeToMs(currStr);
+  if (prevMs === null || currMs === null) return null;
+  const diffSec = (currMs - prevMs) / 1000;
+  if (Math.abs(diffSec) < 0.005) {
+    return { text: '0.00 dtk', faster: false, slower: false };
+  }
+  if (diffSec < 0) {
+    return { text: `${diffSec.toFixed(2)} dtk (Lebih cepat)`, faster: true, slower: false };
+  }
+  return { text: `+${diffSec.toFixed(2)} dtk`, faster: false, slower: true };
+}
+
+export function makeHonorDocId(
+  coachEmail: string,
+  sessionDate: string,
+  level: ProgramLevel,
+  sessionSlot: SessionSlot = 'Sore'
+): string {
+  const cleanEmail = coachEmail.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const cleanDate = sessionDate.replace(/[^0-9]/g, '');
+  const cleanSlot = sessionSlot.toLowerCase();
+  if (FLAT_COMBINED_ATHLETE_LEVELS.includes(level)) {
+    return `hon_fl_${cleanEmail}_${cleanDate}_${cleanSlot}_atlet_grp`.slice(0, 120);
+  }
+  const cleanLevel = level.toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const prefix = getHonorSchemeForLevel(level) === 'per_atlet' ? 'hon_pa' : 'hon_fl';
+  return `${prefix}_${cleanEmail}_${cleanDate}_${cleanSlot}_${cleanLevel}`.slice(0, 120);
+}
+
+export function formatMonthKeyID(monthKey: string): string {
+  if (!/^\d{4}-\d{2}$/.test(monthKey)) return monthKey;
+  const [y, m] = monthKey.split('-').map(Number);
+  return formatPeriodID(y, m - 1);
+}
+
+export function isSafeHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function normalizeVideoInputUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  if (/^https?:\/\//i.test(trimmed)) return trimmed;
+  if (/^(?:www\.|m\.|vt\.|vm\.)?(?:tiktok\.com|youtube\.com|youtu\.be|instagram\.com)\//i.test(trimmed)) {
+    return `https://${trimmed}`;
+  }
+  return trimmed;
+}
+
+export function buildTikTokEmbedUrl(videoId: string): string {
+  return `https://www.tiktok.com/player/v1/${videoId}?autoplay=0&controls=1&description=1&music_info=1&rel=0`;
+}
+
+export function isTikTokShortUrl(rawUrl: string): boolean {
+  const normalized = normalizeVideoInputUrl(rawUrl);
+  if (!isSafeHttpUrl(normalized)) return false;
+  try {
+    const parsed = new URL(normalized);
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if ((host === 'vt.tiktok.com' || host === 'vm.tiktok.com') && parts.length >= 1) {
+      return /^[a-zA-Z0-9_-]{4,40}$/.test(parts[0]);
+    }
+    if ((host === 'tiktok.com' || host === 'm.tiktok.com') && parts.length >= 2 && parts[0].toLowerCase() === 't') {
+      return /^[a-zA-Z0-9_-]{4,40}$/.test(parts[1]);
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function parseVideoEmbed(rawUrl: string): {
+  platform: 'youtube' | 'instagram' | 'tiktok';
+  embedUrl: string;
+  cleanUrl: string;
+} | null {
+  const trimmed = normalizeVideoInputUrl(rawUrl);
+  if (!isSafeHttpUrl(trimmed)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+
+  // YouTube (watch, youtu.be, shorts, embed)
+  if (host === 'youtu.be') {
+    const id = parsed.pathname.split('/').filter(Boolean)[0] || '';
+    if (/^[a-zA-Z0-9_-]{6,20}$/.test(id)) {
+      return {
+        platform: 'youtube',
+        embedUrl: `https://www.youtube.com/embed/${id}`,
+        cleanUrl: `https://youtu.be/${id}`,
+      };
+    }
+  }
+  if (host === 'youtube.com' || host === 'm.youtube.com') {
+    let id = '';
+    if (parsed.pathname === '/watch') {
+      id = parsed.searchParams.get('v') || '';
+    } else if (parsed.pathname.startsWith('/shorts/')) {
+      id = parsed.pathname.split('/')[2] || '';
+    } else if (parsed.pathname.startsWith('/embed/')) {
+      id = parsed.pathname.split('/')[2] || '';
+    }
+    if (/^[a-zA-Z0-9_-]{6,20}$/.test(id)) {
+      return {
+        platform: 'youtube',
+        embedUrl: `https://www.youtube.com/embed/${id}`,
+        cleanUrl: `https://www.youtube.com/watch?v=${id}`,
+      };
+    }
+  }
+
+  // Instagram (reel, p, tv)
+  if (host === 'instagram.com' || host === 'm.instagram.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    if (parts.length >= 2 && ['reel', 'reels', 'p', 'tv'].includes(parts[0].toLowerCase())) {
+      const kind = parts[0].toLowerCase() === 'reels' ? 'reel' : parts[0].toLowerCase();
+      const code = parts[1];
+      if (/^[a-zA-Z0-9_-]{5,40}$/.test(code)) {
+        return {
+          platform: 'instagram',
+          embedUrl: `https://www.instagram.com/${kind}/${code}/embed`,
+          cleanUrl: `https://www.instagram.com/${kind}/${code}/`,
+        };
+      }
+    }
+  }
+
+  // TikTok (long video URL, mobile /v/, /player/v1/, /embed/v2/)
+  if (host === 'tiktok.com' || host === 'm.tiktok.com') {
+    const parts = parsed.pathname.split('/').filter(Boolean);
+    // tiktok.com/@username/video/1234567890
+    if (
+      parts.length >= 3 &&
+      parts[0].startsWith('@') &&
+      parts[1].toLowerCase() === 'video' &&
+      /^\d{10,25}$/.test(parts[2])
+    ) {
+      const user = parts[0];
+      const id = parts[2];
+      return {
+        platform: 'tiktok',
+        embedUrl: buildTikTokEmbedUrl(id),
+        cleanUrl: `https://www.tiktok.com/${user}/video/${id}`,
+      };
+    }
+    // m.tiktok.com/v/1234567890.html
+    if (parts.length >= 2 && parts[0].toLowerCase() === 'v') {
+      const id = parts[1].replace(/\.html$/i, '');
+      if (/^\d{10,25}$/.test(id)) {
+        return {
+          platform: 'tiktok',
+          embedUrl: buildTikTokEmbedUrl(id),
+          cleanUrl: `https://www.tiktok.com/video/${id}`,
+        };
+      }
+    }
+    // tiktok.com/player/v1/1234567890 or tiktok.com/embed/v2/1234567890
+    if (
+      parts.length >= 3 &&
+      ((parts[0].toLowerCase() === 'player' && parts[1].toLowerCase() === 'v1') ||
+        (parts[0].toLowerCase() === 'embed' && parts[1].toLowerCase() === 'v2')) &&
+      /^\d{10,25}$/.test(parts[2])
+    ) {
+      const id = parts[2];
+      return {
+        platform: 'tiktok',
+        embedUrl: buildTikTokEmbedUrl(id),
+        cleanUrl: `https://www.tiktok.com/video/${id}`,
+      };
+    }
+  }
+
+  return null;
+}
+

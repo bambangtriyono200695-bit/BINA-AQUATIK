@@ -1,6 +1,8 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
+  Award,
+  Banknote,
   Calendar,
   CalendarCheck,
   ClipboardCheck,
@@ -25,16 +27,21 @@ import {
 import {
   checkIsAdminUser,
   checkIsCoachAccount,
+  ensureMonthlySppInvoices,
   fetchClubMeta,
   fetchCoachAccounts,
+  fetchCoachHonors,
   fetchInvoices,
   fetchPublicAnnouncements,
   fetchPublicAttendance,
   fetchPublicCoaches,
   fetchPublicEvaluations,
   fetchPublicEvents,
+  fetchPublicFeePackages,
+  fetchPublicGalleryVideos,
   fetchPublicMembers,
   fetchPublicPbRecords,
+  fetchPublicReportCards,
   fetchPublicSchedules,
   fetchRegistrations,
   upsertUserProfile,
@@ -45,11 +52,15 @@ import type {
   ClubMeta,
   Coach,
   CoachAccount,
+  CoachHonor,
   Evaluation,
+  FeePackage,
+  GalleryVideo,
   Invoice,
   Member,
   PbRecord,
   Registration,
+  ReportCard,
   Schedule,
   SwimEvent,
 } from './types/club';
@@ -60,10 +71,14 @@ import { MembersView } from './components/MembersView';
 import { AttendanceView } from './components/AttendanceView';
 import { PbRecordsView } from './components/PbRecordsView';
 import { EvaluationsView } from './components/EvaluationsView';
+import { ReportCardsView } from './components/ReportCardsView';
+import { CoachHonorView } from './components/CoachHonorView';
 import { FinanceView } from './components/FinanceView';
 import { ClubInfoView } from './components/ClubInfoView';
 import { CoachAccountsView } from './components/CoachAccountsView';
 import { CoachSchedulesView } from './components/CoachSchedulesView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { FloatingWhatsApp } from './components/FloatingWhatsApp';
 
 type AppView =
   | 'portal'
@@ -71,9 +86,11 @@ type AppView =
   | 'schedules'
   | 'members'
   | 'attendance'
+  | 'reportCards'
   | 'pb'
   | 'evaluations'
   | 'finance'
+  | 'coachHonors'
   | 'club'
   | 'coachAccounts';
 
@@ -86,6 +103,7 @@ function ClubApp() {
   const [activeView, setActiveView] = useState<AppView>('portal');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [loadingData, setLoadingData] = useState(true);
+  const [privateLoaded, setPrivateLoaded] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -94,10 +112,14 @@ function ClubApp() {
   const [pbRecords, setPbRecords] = useState<PbRecord[]>([]);
   const [attendance, setAttendance] = useState<Attendance[]>([]);
   const [evaluations, setEvaluations] = useState<Evaluation[]>([]);
+  const [reportCards, setReportCards] = useState<ReportCard[]>([]);
+  const [coachHonors, setCoachHonors] = useState<CoachHonor[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [events, setEvents] = useState<SwimEvent[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [coaches, setCoaches] = useState<Coach[]>([]);
+  const [feePackages, setFeePackages] = useState<FeePackage[]>([]);
+  const [galleryVideos, setGalleryVideos] = useState<GalleryVideo[]>([]);
   const [coachAccounts, setCoachAccounts] = useState<CoachAccount[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
@@ -156,6 +178,9 @@ function ClubApp() {
       fetchPublicAnnouncements(),
       fetchPublicCoaches(),
       fetchClubMeta(),
+      fetchPublicReportCards(),
+      fetchPublicFeePackages(),
+      fetchPublicGalleryVideos(),
     ]);
 
     if (results[0].status === 'fulfilled') setMembers(results[0].value);
@@ -167,6 +192,9 @@ function ClubApp() {
     if (results[6].status === 'fulfilled') setAnnouncements(results[6].value);
     if (results[7].status === 'fulfilled') setCoaches(results[7].value);
     if (results[8].status === 'fulfilled') setClubMeta(results[8].value);
+    if (results[9].status === 'fulfilled') setReportCards(results[9].value);
+    if (results[10].status === 'fulfilled') setFeePackages(results[10].value);
+    if (results[11].status === 'fulfilled') setGalleryVideos(results[11].value);
 
     const anyFailed = results.some((r) => r.status === 'rejected');
     if (anyFailed && results[0].status === 'rejected') {
@@ -180,16 +208,20 @@ function ClubApp() {
       setInvoices([]);
       setRegistrations([]);
       setCoachAccounts([]);
+      setCoachHonors([]);
+      setPrivateLoaded(false);
       return;
     }
-    // Coaches cannot view SPP, keuangan, pendaftaran, or coach allowlist
+    // Coaches cannot view SPP, keuangan, pendaftaran, honor recap, or coach allowlist
     if (!isAdmin && isCoach) {
       setInvoices([]);
       setRegistrations([]);
       setCoachAccounts([]);
+      setCoachHonors([]);
+      setPrivateLoaded(false);
       return;
     }
-    const [invRes, regRes, coachAccRes] = await Promise.allSettled([
+    const [invRes, regRes, coachAccRes, honorRes] = await Promise.allSettled([
       fetchInvoices({
         isAdmin,
         userEmail: currentUser.email?.toLowerCase() || null,
@@ -200,10 +232,13 @@ function ClubApp() {
         userId: currentUser.uid,
       }),
       isAdmin ? fetchCoachAccounts() : Promise.resolve([]),
+      isAdmin ? fetchCoachHonors() : Promise.resolve([]),
     ]);
     if (invRes.status === 'fulfilled') setInvoices(invRes.value);
     if (regRes.status === 'fulfilled') setRegistrations(regRes.value);
     if (coachAccRes.status === 'fulfilled') setCoachAccounts(coachAccRes.value);
+    if (honorRes.status === 'fulfilled') setCoachHonors(honorRes.value);
+    setPrivateLoaded(true);
   }, [currentUser, isAdmin, isCoach]);
 
   const loadAllData = useCallback(async () => {
@@ -220,6 +255,25 @@ function ClubApp() {
     if (!authReady) return;
     loadPrivateData();
   }, [authReady, loadPrivateData]);
+
+  // Idempotently ensure monthly Rp250.000 SPP invoices for active admin sessions
+  const sppSyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!authReady || !isAdmin || !privateLoaded || members.length === 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    const key = `${today}_${members.length}_${members.filter((m) => m.firstPaymentDate).length}`;
+    if (sppSyncKeyRef.current === key) return;
+    sppSyncKeyRef.current = key;
+    ensureMonthlySppInvoices(members, invoices)
+      .then((res) => {
+        if (res.createdCount > 0 || res.markedLateCount > 0) {
+          loadPrivateData();
+        }
+      })
+      .catch(() => {
+        // Non-fatal automatic sync; admin can trigger manually in FinanceView
+      });
+  }, [authReady, isAdmin, privateLoaded, members, invoices, loadPrivateData]);
 
   const handleSignIn = async () => {
     setAuthError(null);
@@ -292,9 +346,11 @@ function ClubApp() {
     { id: 'schedules', label: 'Jadwal Latihan', icon: <Calendar className="w-4 h-4" />, roles: ['coach'] },
     { id: 'members', label: 'Anggota & Atlet', icon: <Users className="w-4 h-4" />, roles: ['admin', 'coach'] },
     { id: 'attendance', label: 'Absensi & Sesi', icon: <CalendarCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
+    { id: 'reportCards', label: 'Rapot', icon: <Award className="w-4 h-4" />, roles: ['admin', 'coach'] },
     { id: 'pb', label: 'Catatan PB', icon: <Timer className="w-4 h-4" />, roles: ['admin'] },
-    { id: 'evaluations', label: isCoachOnly ? 'Penilaian & Catatan' : 'Evaluasi & Rapor', icon: <ClipboardCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
+    { id: 'evaluations', label: isCoachOnly ? 'Penilaian & Catatan' : 'Evaluasi Harian', icon: <ClipboardCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
     { id: 'finance', label: 'Keuangan & SPP', icon: <Wallet className="w-4 h-4" />, roles: ['admin'] },
+    { id: 'coachHonors', label: 'Honor Pelatih', icon: <Banknote className="w-4 h-4" />, roles: ['admin'] },
     { id: 'club', label: 'Jadwal & Klub', icon: <Settings2 className="w-4 h-4" />, roles: ['admin'] },
     { id: 'coachAccounts', label: 'Akun Pelatih', icon: <UserCheck className="w-4 h-4" />, roles: ['admin'] },
   ];
@@ -320,8 +376,13 @@ function ClubApp() {
             <button
               type="button"
               onClick={() => switchView('portal')}
-              className="text-left cursor-pointer"
+              className="flex items-center gap-2.5 text-left cursor-pointer"
             >
+              <img
+                src="/basc-logo.png"
+                alt="Logo BASC"
+                className="w-9 h-9 object-contain shrink-0"
+              />
               <span className="font-display text-lg font-extrabold tracking-tight text-white block whitespace-nowrap">
                 Bina Aquatik SC
               </span>
@@ -391,9 +452,14 @@ function ClubApp() {
             <button
               type="button"
               onClick={() => switchView('portal')}
-              className="font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Bina Aquatik SC
+              <img
+                src="/basc-logo.png"
+                alt="Logo BASC"
+                className="w-9 h-9 object-contain shrink-0"
+              />
+              <span>Bina Aquatik SC</span>
             </button>
           </div>
 
@@ -469,10 +535,10 @@ function ClubApp() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => switchView('evaluations')}
-                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'evaluations' ? 'text-sky-700 font-semibold' : ''}`}
+                  onClick={() => switchView('reportCards')}
+                  className={`whitespace-nowrap shrink-0 hover:text-slate-900 cursor-pointer ${activeView === 'reportCards' ? 'text-sky-700 font-semibold' : ''}`}
                 >
-                  Penilaian
+                  Rapot
                 </button>
               </>
             ) : (
@@ -644,10 +710,13 @@ function ClubApp() {
                   pbRecords={pbRecords}
                   attendance={attendance}
                   evaluations={evaluations}
+                  reportCards={reportCards}
                   schedules={schedules}
                   events={events}
                   announcements={announcements}
                   coaches={coaches}
+                  feePackages={feePackages}
+                  galleryVideos={galleryVideos}
                   invoices={invoices}
                   clubMeta={clubMeta}
                   currentUser={
@@ -675,6 +744,8 @@ function ClubApp() {
                   announcements={announcements}
                   registrations={registrations}
                   clubMeta={clubMeta}
+                  attendance={attendance}
+                  coachHonors={coachHonors}
                   onNavigate={(v) => switchView(v as AppView)}
                   onRefreshData={loadAllData}
                 />
@@ -697,6 +768,22 @@ function ClubApp() {
                 <AttendanceView
                   members={members}
                   attendance={attendance}
+                  coachAccounts={isAdmin ? coachAccounts : []}
+                  coaches={coaches}
+                  isCoachOnly={isCoachOnly}
+                  coachEmail={currentUser?.email || undefined}
+                  coachDisplayName={isCoachOnly ? coachAccount?.name || currentUser?.displayName || undefined : undefined}
+                  assignedLevels={isCoachOnly ? coachAccount?.assignedLevels : undefined}
+                  honorRates={isCoachOnly ? coachAccount?.honorRates : undefined}
+                  onRefreshData={loadAllData}
+                />
+              )}
+
+              {activeView === 'reportCards' && (isAdmin || isCoach) && (
+                <ReportCardsView
+                  members={members}
+                  attendance={attendance}
+                  reportCards={reportCards}
                   isCoachOnly={isCoachOnly}
                   coachDisplayName={isCoachOnly ? coachAccount?.name || currentUser?.displayName || undefined : undefined}
                   onRefreshData={loadAllData}
@@ -729,6 +816,16 @@ function ClubApp() {
                 />
               )}
 
+              {activeView === 'coachHonors' && isAdmin && (
+                <CoachHonorView
+                  honors={coachHonors}
+                  coachAccounts={coachAccounts}
+                  attendance={attendance}
+                  onGoToCoachAccounts={() => switchView('coachAccounts')}
+                  onRefreshData={loadAllData}
+                />
+              )}
+
               {activeView === 'club' && isAdmin && (
                 <ClubInfoView
                   members={members}
@@ -736,6 +833,8 @@ function ClubApp() {
                   events={events}
                   announcements={announcements}
                   coaches={coaches}
+                  feePackages={feePackages}
+                  galleryVideos={galleryVideos}
                   registrations={registrations}
                   clubMeta={clubMeta}
                   onRefreshData={loadAllData}
@@ -754,9 +853,10 @@ function ClubApp() {
 
         {/* Quiet Footer */}
         <footer className="no-print border-t border-slate-200 bg-white px-4 sm:px-6 lg:px-8 py-5 mt-8">
-          <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <div className="max-w-[1280px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
             <p>© {new Date().getFullYear()} {clubMeta?.clubName || 'Bina Aquatik SC'} · Pembinaan Renang Pemula hingga Atlet</p>
-            <div className="flex items-center gap-4">
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <PWAInstallButton compact />
               {!isAdmin && !isCoach && (
                 <button
                   type="button"
@@ -771,6 +871,11 @@ function ClubApp() {
           </div>
         </footer>
       </div>
+      <FloatingWhatsApp
+        phone={clubMeta?.whatsappNumber || clubMeta?.adminContact}
+        clubName={clubMeta?.clubName}
+      />
+      <OfflineIndicator />
     </div>
   );
 }

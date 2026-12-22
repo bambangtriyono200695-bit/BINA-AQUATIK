@@ -54,7 +54,7 @@ service cloud.firestore {
     }
 
     function isProgramLevel(val) {
-      return val in ['Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet'];
+      return val in ['Pemula', 'Reguler', 'Privat', 'Privat Istimewa', 'Lanjutan', 'Pra-Atlet', 'Atlet'];
     }
 
     function isMemberExists(memberId) {
@@ -74,12 +74,123 @@ service cloud.firestore {
 
     function isValidCoachAccount(data) {
       return data.keys().hasAll(['email', 'name', 'addedBy', 'createdAt']) &&
-        data.keys().hasOnly(['email', 'name', 'addedBy', 'createdAt']) &&
+        data.keys().hasOnly(['email', 'name', 'assignedLevels', 'honorRates', 'addedBy', 'createdAt']) &&
         isStr(data.email, 5, 160) &&
         data.email.matches('^[a-z0-9._\\-+]+@[a-z0-9.\\-]+\\.[a-z]{2,}$') &&
         isStr(data.name, 2, 100) &&
+        (!('assignedLevels' in data) || (data.assignedLevels is list && data.assignedLevels.size() <= 7)) &&
+        (!('honorRates' in data) || (data.honorRates is map && data.honorRates.size() <= 7)) &&
         isStr(data.addedBy, 1, 160) &&
         data.createdAt is timestamp;
+    }
+
+    function isValidStar(val) {
+      return val is number && val >= 1 && val <= 5;
+    }
+
+    function isValidReportCard(data) {
+      return data.keys().hasAll([
+          'memberId', 'memberCode', 'memberName', 'programLevel',
+          'period', 'periodStart', 'periodEnd',
+          'attendancePresent', 'attendanceTotal', 'ratings', 'pb50m',
+          'coachNotes', 'nextTargets', 'coachName', 'evaluatedDate',
+          'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'memberId', 'memberCode', 'memberName', 'programLevel',
+          'period', 'periodStart', 'periodEnd',
+          'attendancePresent', 'attendanceTotal', 'ratings', 'pb50m',
+          'coachNotes', 'nextTargets', 'coachName', 'evaluatedDate',
+          'visibility', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.memberId) &&
+        isStr(data.memberCode, 3, 32) &&
+        isStr(data.memberName, 2, 100) &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.period, 2, 60) &&
+        isStr(data.periodStart, 4, 20) &&
+        isStr(data.periodEnd, 4, 20) &&
+        data.attendancePresent is number && data.attendancePresent >= 0 && data.attendancePresent <= 500 &&
+        data.attendanceTotal is number && data.attendanceTotal >= 0 && data.attendanceTotal <= 500 &&
+        data.ratings is map &&
+        data.ratings.keys().hasAll([
+          'freestyle', 'breaststroke', 'backstroke', 'butterfly',
+          'startTurn', 'discipline', 'spirit', 'courage'
+        ]) &&
+        data.ratings.keys().hasOnly([
+          'freestyle', 'breaststroke', 'backstroke', 'butterfly',
+          'startTurn', 'discipline', 'spirit', 'courage'
+        ]) &&
+        isValidStar(data.ratings.freestyle) &&
+        isValidStar(data.ratings.breaststroke) &&
+        isValidStar(data.ratings.backstroke) &&
+        isValidStar(data.ratings.butterfly) &&
+        isValidStar(data.ratings.startTurn) &&
+        isValidStar(data.ratings.discipline) &&
+        isValidStar(data.ratings.spirit) &&
+        isValidStar(data.ratings.courage) &&
+        data.pb50m is map &&
+        data.pb50m.keys().hasOnly([
+          'freestylePrev', 'freestyleCurr',
+          'breaststrokePrev', 'breaststrokeCurr',
+          'backstrokePrev', 'backstrokeCurr',
+          'butterflyPrev', 'butterflyCurr'
+        ]) &&
+        isStr(data.coachNotes, 0, 600) &&
+        isStr(data.nextTargets, 0, 600) &&
+        isStr(data.coachName, 1, 80) &&
+        isStr(data.evaluatedDate, 4, 20) &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCoachHonor(data) {
+      return data.keys().hasAll([
+          'coachEmail', 'coachName', 'sessionDate', 'dayName', 'monthKey',
+          'programLevel', 'presentCount', 'rate', 'totalHonor',
+          'status', 'paidDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'coachEmail', 'coachName', 'sessionDate', 'sessionSlot', 'dayName', 'monthKey',
+          'programLevel', 'classLabel', 'scheme', 'presentCount', 'rate', 'totalHonor',
+          'status', 'paidDate', 'createdAt', 'updatedAt'
+        ]) &&
+        isStr(data.coachEmail, 5, 160) &&
+        isStr(data.coachName, 1, 100) &&
+        isStr(data.sessionDate, 4, 20) &&
+        (!('sessionSlot' in data) || data.sessionSlot in ['Pagi', 'Siang', 'Sore', 'Malam']) &&
+        isStr(data.dayName, 2, 30) &&
+        isStr(data.monthKey, 7, 10) &&
+        isProgramLevel(data.programLevel) &&
+        (!('classLabel' in data) || isStr(data.classLabel, 1, 60)) &&
+        (!('scheme' in data) || data.scheme in ['per_atlet', 'flat_sesi']) &&
+        data.presentCount is number && data.presentCount >= 0 && data.presentCount <= 200 &&
+        data.rate is number && data.rate >= 0 && data.rate <= 10000000 &&
+        data.totalHonor is number && data.totalHonor >= 0 && data.totalHonor <= 50000000 &&
+        data.status in ['Belum Dibayar', 'Sudah Dibayar'] &&
+        isStr(data.paidDate, 0, 20) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function defaultRateForLevel(level) {
+      return level == 'Reguler' ? 35000
+        : level == 'Privat' ? 70000
+        : level == 'Privat Istimewa' ? 100000
+        : (level == 'Atlet' || level == 'Pra-Atlet') ? 50000
+        : 0;
+    }
+
+    function getCoachRateForLevel(level) {
+      return get(/databases/$(database)/documents/coach_accounts/$(request.auth.token.email.lower())).data.get('honorRates', {}).get(level, defaultRateForLevel(level));
+    }
+
+    function expectedCoachTotalHonor(data) {
+      return data.presentCount == 0 ? 0
+        : (data.get('scheme', 'flat_sesi') == 'per_atlet'
+            ? data.presentCount * data.rate
+            : data.rate);
     }
 
     function isValidUserProfile(data) {
@@ -100,7 +211,7 @@ service cloud.firestore {
           'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'gender',
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'firstPaymentDate', 'gender',
           'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
           'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
         ]) &&
@@ -110,6 +221,7 @@ service cloud.firestore {
         isStr(data.nickname, 1, 40) &&
         data.birthYear is number && data.birthYear >= 1990 && data.birthYear <= 2026 &&
         (!('birthDate' in data) || isStr(data.birthDate, 0, 20)) &&
+        (!('firstPaymentDate' in data) || isStr(data.firstPaymentDate, 0, 20)) &&
         data.gender in ['Putra', 'Putri'] &&
         isProgramLevel(data.programLevel) &&
         isStr(data.groupName, 1, 60) &&
@@ -181,7 +293,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'memberId', 'memberCode', 'memberName', 'programLevel',
           'sessionNumber', 'totalSessions', 'sessionDate', 'status',
-          'materialCovered', 'coachName', 'notes', 'visibility', 'createdAt'
+          'materialCovered', 'coachName', 'coachEmail', 'sessionSlot', 'notes', 'visibility', 'createdAt'
         ]) &&
         isValidId(data.memberId) &&
         isStr(data.memberCode, 3, 32) &&
@@ -193,6 +305,8 @@ service cloud.firestore {
         data.status in ['Hadir', 'Izin', 'Sakit', 'Alfa'] &&
         isStr(data.materialCovered, 0, 160) &&
         isStr(data.coachName, 0, 80) &&
+        (!('coachEmail' in data) || isStr(data.coachEmail, 0, 160)) &&
+        (!('sessionSlot' in data) || data.sessionSlot in ['Pagi', 'Siang', 'Sore', 'Malam']) &&
         isStr(data.notes, 0, 250) &&
         data.visibility == 'public' &&
         data.createdAt is timestamp;
@@ -252,7 +366,7 @@ service cloud.firestore {
         isStr(data.period, 1, 40) &&
         data.amount is number && data.amount >= 0 && data.amount <= 100000000 &&
         isStr(data.dueDate, 4, 20) &&
-        data.status in ['Belum Bayar', 'Menunggu Verifikasi', 'Lunas'] &&
+        data.status in ['Belum Bayar', 'Menunggu Verifikasi', 'Lunas', 'Terlambat'] &&
         isStr(data.paymentMethod, 0, 60) &&
         isStr(data.paidDate, 0, 20) &&
         isStr(data.notes, 0, 300) &&
@@ -270,7 +384,7 @@ service cloud.firestore {
           'poolLocation', 'laneInfo', 'coachName', 'visibility', 'updatedAt'
         ]) &&
         isStr(data.title, 2, 100) &&
-        data.programLevel in ['Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet', 'Semua Level'] &&
+        data.programLevel in ['Pemula', 'Reguler', 'Privat', 'Privat Istimewa', 'Lanjutan', 'Pra-Atlet', 'Atlet', 'Semua Level'] &&
         isStr(data.dayOfWeek, 2, 40) &&
         isStr(data.startTime, 4, 10) &&
         isStr(data.endTime, 4, 10) &&
@@ -319,7 +433,7 @@ service cloud.firestore {
         isStr(data.content, 5, 1500) &&
         isStr(data.authorName, 2, 80) &&
         data.isPinned is bool &&
-        data.targetLevel in ['Semua Level', 'Pemula', 'Lanjutan', 'Pra-Atlet', 'Atlet'] &&
+        data.targetLevel in ['Semua Level', 'Pemula', 'Reguler', 'Privat', 'Privat Istimewa', 'Lanjutan', 'Pra-Atlet', 'Atlet'] &&
         isStr(data.publishedDate, 4, 20) &&
         data.visibility == 'public' &&
         data.createdAt is timestamp;
@@ -332,7 +446,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'name', 'role', 'license', 'specialization', 'experienceYears',
-          'bio', 'visibility', 'updatedAt'
+          'bio', 'photoUrl', 'assignedLevels', 'visibility', 'updatedAt'
         ]) &&
         isStr(data.name, 2, 80) &&
         isStr(data.role, 2, 80) &&
@@ -340,8 +454,34 @@ service cloud.firestore {
         isStr(data.specialization, 2, 120) &&
         data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
         isStr(data.bio, 0, 300) &&
+        (!('photoUrl' in data) || isStr(data.photoUrl, 0, 500)) &&
+        (!('assignedLevels' in data) || (data.assignedLevels is list && data.assignedLevels.size() <= 7)) &&
         data.visibility == 'public' &&
         data.updatedAt is timestamp;
+    }
+
+    function isValidFeePackage(data) {
+      return data.keys().hasAll(['name', 'sessionInfo', 'price', 'visibility', 'updatedAt']) &&
+        data.keys().hasOnly(['name', 'sessionInfo', 'price', 'programLevel', 'description', 'sortOrder', 'visibility', 'updatedAt']) &&
+        isStr(data.name, 2, 100) &&
+        isStr(data.sessionInfo, 1, 60) &&
+        data.price is number && data.price >= 0 && data.price <= 50000000 &&
+        (!('programLevel' in data) || data.programLevel in ['Semua Level', 'Pemula', 'Reguler', 'Privat', 'Privat Istimewa', 'Lanjutan', 'Pra-Atlet', 'Atlet']) &&
+        (!('description' in data) || isStr(data.description, 0, 300)) &&
+        (!('sortOrder' in data) || (data.sortOrder is number && data.sortOrder >= 0 && data.sortOrder <= 1000)) &&
+        data.visibility == 'public' &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidGalleryVideo(data) {
+      return data.keys().hasAll(['title', 'url', 'platform', 'embedUrl', 'visibility', 'createdAt']) &&
+        data.keys().hasOnly(['title', 'url', 'platform', 'embedUrl', 'visibility', 'createdAt']) &&
+        isStr(data.title, 2, 120) &&
+        isStr(data.url, 8, 500) &&
+        data.platform in ['youtube', 'instagram', 'tiktok'] &&
+        isStr(data.embedUrl, 8, 500) &&
+        data.visibility == 'public' &&
+        data.createdAt is timestamp;
     }
 
     function isValidRegistration(data) {
@@ -352,7 +492,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'ownerId', 'requestType', 'applicantName', 'swimmerName', 'memberCode',
-          'programLevel', 'eventTitle', 'birthDate', 'phone', 'email', 'notes', 'status',
+          'programLevel', 'eventTitle', 'birthDate', 'address', 'phone', 'email', 'notes', 'status',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -363,6 +503,7 @@ service cloud.firestore {
         isProgramLevel(data.programLevel) &&
         isStr(data.eventTitle, 0, 120) &&
         (!('birthDate' in data) || isStr(data.birthDate, 0, 20)) &&
+        (!('address' in data) || isStr(data.address, 0, 250)) &&
         isStr(data.phone, 0, 30) &&
         isStr(data.email, 0, 160) &&
         isStr(data.notes, 0, 500) &&
@@ -376,10 +517,12 @@ service cloud.firestore {
           'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+          'clubName', 'poolAddress', 'googleMapsUrl', 'whatsappNumber', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
         ]) &&
         isStr(data.clubName, 2, 100) &&
         isStr(data.poolAddress, 0, 200) &&
+        (!('googleMapsUrl' in data) || isStr(data.googleMapsUrl, 0, 500)) &&
+        (!('whatsappNumber' in data) || isStr(data.whatsappNumber, 0, 30)) &&
         isStr(data.bankInfo, 0, 160) &&
         isStr(data.adminContact, 0, 100) &&
         data.seeded is bool &&
@@ -412,7 +555,7 @@ service cloud.firestore {
       );
       allow list: if isAdmin();
       allow create: if isCoachEmailId(coachEmail) && isAdmin() && isValidCoachAccount(incoming()) && incoming().email == coachEmail && incoming().createdAt == request.time;
-      allow update: if isCoachEmailId(coachEmail) && isAdmin() && isValidCoachAccount(incoming()) && incoming().email == existing().email && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'addedBy']);
+      allow update: if isCoachEmailId(coachEmail) && isAdmin() && isValidCoachAccount(incoming()) && incoming().email == existing().email && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'assignedLevels', 'honorRates', 'addedBy']);
       allow delete: if isCoachEmailId(coachEmail) && isAdmin();
     }
 
@@ -435,7 +578,7 @@ service cloud.firestore {
       allow create: if isValidId(memberId) && isAdmin() && isValidMember(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(memberId) && isValidMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'gender',
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'firstPaymentDate', 'gender',
           'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
           'sessionQuota', 'sessionUsed', 'visibility', 'updatedAt'
         ])) ||
@@ -479,13 +622,13 @@ service cloud.firestore {
 
     // 5. Attendance & Beginner Session Pertemuan Log (Non-PII)
     match /attendance/{attendanceId} {
-      allow get: if isValidId(attendanceId) && (existing().visibility == 'public' || isAdmin());
+      allow get: if isValidId(attendanceId) && (resource == null || existing().visibility == 'public' || isAdmin());
       allow list: if existing().visibility == 'public' || isAdmin();
       allow create: if isValidId(attendanceId) && (isAdmin() || isCoach()) && isValidAttendance(incoming()) && incoming().createdAt == request.time && isMemberExists(incoming().memberId);
       allow update: if isValidId(attendanceId) && (isAdmin() || isCoach()) && isValidAttendance(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
         'memberCode', 'memberName', 'programLevel', 'sessionNumber',
         'totalSessions', 'sessionDate', 'status', 'materialCovered',
-        'coachName', 'notes', 'visibility'
+        'coachName', 'coachEmail', 'sessionSlot', 'notes', 'visibility'
       ]);
       allow delete: if isValidId(attendanceId) && isAdmin();
     }
@@ -516,7 +659,7 @@ service cloud.firestore {
           'amount', 'dueDate', 'status', 'paymentMethod', 'paidDate', 'notes', 'updatedAt'
         ])) ||
         (isLinkedParentForInvoice() &&
-          existing().status == 'Belum Bayar' &&
+          (existing().status == 'Belum Bayar' || existing().status == 'Terlambat') &&
           incoming().status == 'Menunggu Verifikasi' &&
           incoming().amount == existing().amount &&
           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentMethod', 'notes', 'updatedAt'])
@@ -568,7 +711,7 @@ service cloud.firestore {
       allow create: if isValidId(coachId) && isAdmin() && isValidCoach(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(coachId) && isAdmin() && isValidCoach(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
         'name', 'role', 'license', 'specialization', 'experienceYears',
-        'bio', 'visibility', 'updatedAt'
+        'bio', 'photoUrl', 'assignedLevels', 'visibility', 'updatedAt'
       ]);
       allow delete: if isValidId(coachId) && isAdmin();
     }
@@ -580,7 +723,7 @@ service cloud.firestore {
       allow create: if isValidId(registrationId) && isVerifiedUser() && isValidRegistration(incoming()) && incoming().ownerId == request.auth.uid && incoming().status == 'Menunggu' && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(registrationId) && isAdmin() && isValidRegistration(incoming()) && incoming().ownerId == existing().ownerId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
         'requestType', 'applicantName', 'swimmerName', 'memberCode',
-        'programLevel', 'eventTitle', 'birthDate', 'phone', 'email', 'notes', 'status', 'updatedAt'
+        'programLevel', 'eventTitle', 'birthDate', 'address', 'phone', 'email', 'notes', 'status', 'updatedAt'
       ]);
       allow delete: if isValidId(registrationId) && isAdmin();
     }
@@ -590,9 +733,76 @@ service cloud.firestore {
       allow get: if isValidId(docId);
       allow create: if isValidId(docId) && isAdmin() && isValidClubMeta(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(docId) && isAdmin() && isValidClubMeta(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
-        'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+        'clubName', 'poolAddress', 'googleMapsUrl', 'whatsappNumber', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
       ]);
       allow delete: if isValidId(docId) && isAdmin();
+    }
+
+    // 13b. Public Fee Packages
+    match /fee_packages/{packageId} {
+      allow get: if isValidId(packageId) && (resource == null || existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(packageId) && isAdmin() && isValidFeePackage(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(packageId) && isAdmin() && isValidFeePackage(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'name', 'sessionInfo', 'price', 'programLevel', 'description', 'sortOrder', 'visibility', 'updatedAt'
+      ]);
+      allow delete: if isValidId(packageId) && isAdmin();
+    }
+
+    // 13c. Public Gallery Videos (YouTube/Instagram links)
+    match /gallery_videos/{videoId} {
+      allow get: if isValidId(videoId) && (resource == null || existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(videoId) && isAdmin() && isValidGalleryVideo(incoming()) && incoming().createdAt == request.time;
+      allow update: if isValidId(videoId) && isAdmin() && isValidGalleryVideo(incoming()) && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
+        'title', 'url', 'platform', 'embedUrl', 'visibility'
+      ]);
+      allow delete: if isValidId(videoId) && isAdmin();
+    }
+
+    // 14. 3-Month Progress Report Cards (Public readable, Coach/Admin write)
+    match /report_cards/{reportCardId} {
+      allow get: if isValidId(reportCardId) && (resource == null || existing().visibility == 'public' || isAdmin());
+      allow list: if existing().visibility == 'public' || isAdmin();
+      allow create: if isValidId(reportCardId) && (isAdmin() || isCoach()) && isValidReportCard(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time && isMemberExists(incoming().memberId);
+      allow update: if isValidId(reportCardId) && (isAdmin() || isCoach()) && isValidReportCard(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
+        'memberCode', 'memberName', 'programLevel', 'period', 'periodStart', 'periodEnd',
+        'attendancePresent', 'attendanceTotal', 'ratings', 'pb50m',
+        'coachNotes', 'nextTargets', 'coachName', 'evaluatedDate', 'visibility', 'updatedAt'
+      ]);
+      allow delete: if isValidId(reportCardId) && isAdmin();
+    }
+
+    // 15. Automatic Coach Honors (Strictly Admin read/pay, Coach records own session with authoritative rate & scheme)
+    match /coach_honors/{honorId} {
+      allow get: if isValidId(honorId) && (isAdmin() || (isCoach() && (resource == null || existing().coachEmail == request.auth.token.email.lower())));
+      allow list: if isAdmin();
+      allow create: if isValidId(honorId) && isValidCoachHonor(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time && (
+        isAdmin() ||
+        (isCoach() &&
+          incoming().coachEmail == request.auth.token.email.lower() &&
+          incoming().status == 'Belum Dibayar' &&
+          incoming().paidDate == '' &&
+          incoming().rate == getCoachRateForLevel(incoming().programLevel) &&
+          incoming().totalHonor == expectedCoachTotalHonor(incoming()))
+      );
+      allow update: if isValidId(honorId) && isValidCoachHonor(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'coachName', 'sessionSlot', 'classLabel', 'scheme', 'presentCount', 'rate', 'totalHonor', 'status', 'paidDate', 'updatedAt'
+        ])) ||
+        (isCoach() &&
+          existing().coachEmail == request.auth.token.email.lower() &&
+          existing().status == 'Belum Dibayar' &&
+          incoming().coachEmail == existing().coachEmail &&
+          incoming().status == 'Belum Dibayar' &&
+          incoming().paidDate == '' &&
+          incoming().rate == getCoachRateForLevel(existing().programLevel) &&
+          incoming().totalHonor == expectedCoachTotalHonor(incoming()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'coachName', 'sessionSlot', 'classLabel', 'scheme', 'presentCount', 'rate', 'totalHonor', 'updatedAt'
+          ]))
+      );
+      allow delete: if isValidId(honorId) && isAdmin();
     }
   }
 }

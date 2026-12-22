@@ -1,14 +1,20 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
+  ExternalLink,
+  Pencil,
   Plus,
   Trash2,
+  Video,
   X,
 } from 'lucide-react';
 import {
   COURSES,
   formatDateID,
   formatRupiah,
+  isSafeHttpUrl,
+  isTikTokShortUrl,
+  parseVideoEmbed,
   PROGRAM_LEVELS,
   type Announcement,
   type AnnouncementCategory,
@@ -16,6 +22,8 @@ import {
   type Coach,
   type CourseType,
   type EventStatus,
+  type FeePackage,
+  type GalleryVideo,
   type Member,
   type ProgramLevel,
   type Registration,
@@ -27,18 +35,23 @@ import {
   deleteAnnouncement,
   deleteCoach,
   deleteEvent,
+  deleteFeePackage,
+  deleteGalleryVideo,
   deleteSchedule,
   grantStaffRole,
   saveAnnouncement,
   saveClubMeta,
   saveCoach,
   saveEvent,
+  saveFeePackage,
+  saveGalleryVideo,
   saveSchedule,
   updateRegistrationStatus,
 } from '../services/clubService';
 import {
   FieldLabel,
   inputClass,
+  levelTextColor,
   Modal,
   primaryBtnClass,
   secondaryBtnClass,
@@ -51,12 +64,22 @@ interface ClubInfoViewProps {
   events: SwimEvent[];
   announcements: Announcement[];
   coaches: Coach[];
+  feePackages?: FeePackage[];
+  galleryVideos?: GalleryVideo[];
   registrations: Registration[];
   clubMeta: ClubMeta | null;
   onRefreshData: () => Promise<void>;
 }
 
-type ClubSubTab = 'jadwal' | 'event' | 'pengumuman' | 'pelatih' | 'pendaftaran' | 'pengaturan';
+type ClubSubTab =
+  | 'jadwal'
+  | 'biaya'
+  | 'event'
+  | 'pengumuman'
+  | 'pelatih'
+  | 'video'
+  | 'pendaftaran'
+  | 'pengaturan';
 
 export function ClubInfoView({
   members,
@@ -64,6 +87,8 @@ export function ClubInfoView({
   events,
   announcements,
   coaches,
+  feePackages = [],
+  galleryVideos = [],
   registrations,
   clubMeta,
   onRefreshData,
@@ -72,8 +97,9 @@ export function ClubInfoView({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
 
-  // Schedule Modal
+  // Schedule Modal (Add / Edit)
   const [schOpen, setSchOpen] = useState(false);
+  const [editingSchId, setEditingSchId] = useState<string | undefined>(undefined);
   const [schTitle, setSchTitle] = useState('');
   const [schLevel, setSchLevel] = useState<ProgramLevel | 'Semua Level'>('Pemula');
   const [schDay, setSchDay] = useState('Sabtu & Minggu');
@@ -82,6 +108,16 @@ export function ClubInfoView({
   const [schPool, setSchPool] = useState('Kolam Renang Tirta Kencana');
   const [schLane, setSchLane] = useState('Lintasan 1–2');
   const [schCoach, setSchCoach] = useState(coaches[0]?.name || 'Coach Rina Sari');
+
+  // Fee Package Modal (Add / Edit)
+  const [pkgOpen, setPkgOpen] = useState(false);
+  const [editingPkgId, setEditingPkgId] = useState<string | undefined>(undefined);
+  const [pkgName, setPkgName] = useState('');
+  const [pkgSessions, setPkgSessions] = useState('8x Pertemuan');
+  const [pkgPrice, setPkgPrice] = useState(250000);
+  const [pkgLevel, setPkgLevel] = useState<ProgramLevel | 'Semua Level'>('Reguler');
+  const [pkgDesc, setPkgDesc] = useState('');
+  const [pkgOrder, setPkgOrder] = useState(1);
 
   // Event Modal
   const [evtOpen, setEvtOpen] = useState(false);
@@ -96,28 +132,51 @@ export function ClubInfoView({
   const [evtCats, setEvtCats] = useState('50m Bebas, 50m Dada, 50m Punggung');
   const [evtNotes, setEvtNotes] = useState('');
 
-  // Announcement Modal
+  // Announcement Modal (Add / Edit)
   const [annOpen, setAnnOpen] = useState(false);
+  const [editingAnnId, setEditingAnnId] = useState<string | undefined>(undefined);
   const [annTitle, setAnnTitle] = useState('');
   const [annCat, setAnnCat] = useState<AnnouncementCategory>('Umum');
   const [annTarget, setAnnTarget] = useState<ProgramLevel | 'Semua Level'>('Semua Level');
   const [annContent, setAnnContent] = useState('');
   const [annPinned, setAnnPinned] = useState(false);
+  const [annDate, setAnnDate] = useState(new Date().toISOString().slice(0, 10));
 
-  // Coach Modal
+  // Coach Modal (Add / Edit)
   const [cchOpen, setCchOpen] = useState(false);
+  const [editingCchId, setEditingCchId] = useState<string | undefined>(undefined);
   const [cchName, setCchName] = useState('');
   const [cchRole, setCchRole] = useState('Pelatih Kelas Pemula');
   const [cchLicense, setCchLicense] = useState('');
   const [cchSpec, setCchSpec] = useState('');
   const [cchYears, setCchYears] = useState(3);
   const [cchBio, setCchBio] = useState('');
+  const [cchPhotoUrl, setCchPhotoUrl] = useState('');
+  const [cchAssignedLevels, setCchAssignedLevels] = useState<ProgramLevel[]>([]);
+
+  // Gallery Video Form
+  const [vidTitle, setVidTitle] = useState('');
+  const [vidUrl, setVidUrl] = useState('');
+  const [vidBusy, setVidBusy] = useState(false);
+  const [vidError, setVidError] = useState<string | null>(null);
 
   // Club Meta Form
   const [clubName, setClubName] = useState(clubMeta?.clubName || 'Bina Aquatik SC');
   const [poolAddress, setPoolAddress] = useState(clubMeta?.poolAddress || '');
+  const [googleMapsUrl, setGoogleMapsUrl] = useState(clubMeta?.googleMapsUrl || '');
+  const [whatsappNumber, setWhatsappNumber] = useState(clubMeta?.whatsappNumber || '');
   const [bankInfo, setBankInfo] = useState(clubMeta?.bankInfo || '');
   const [adminContact, setAdminContact] = useState(clubMeta?.adminContact || '');
+
+  useEffect(() => {
+    if (!clubMeta) return;
+    setClubName(clubMeta.clubName || 'Bina Aquatik SC');
+    setPoolAddress(clubMeta.poolAddress || '');
+    setGoogleMapsUrl(clubMeta.googleMapsUrl || '');
+    setWhatsappNumber(clubMeta.whatsappNumber || '');
+    setBankInfo(clubMeta.bankInfo || '');
+    setAdminContact(clubMeta.adminContact || '');
+  }, [clubMeta]);
 
   // Grant Staff Role
   const [staffUid, setStaffUid] = useState('');
@@ -127,12 +186,183 @@ export function ClubInfoView({
 
   const pendingCount = registrations.filter((r) => r.status === 'Menunggu').length;
 
+  const openAddSchedule = () => {
+    setEditingSchId(undefined);
+    setSchTitle('');
+    setSchLevel('Pemula');
+    setSchDay('Sabtu & Minggu');
+    setSchStart('08:00');
+    setSchEnd('09:30');
+    setSchPool(clubMeta?.poolAddress || 'Kolam Renang Tirta Kencana');
+    setSchLane('Lintasan 1–2');
+    setSchCoach(coaches[0]?.name || 'Coach Rina Sari');
+    setSchOpen(true);
+  };
+
+  const openEditSchedule = (s: Schedule) => {
+    setEditingSchId(s.id);
+    setSchTitle(s.title);
+    setSchLevel(s.programLevel);
+    setSchDay(s.dayOfWeek);
+    setSchStart(s.startTime);
+    setSchEnd(s.endTime);
+    setSchPool(s.poolLocation);
+    setSchLane(s.laneInfo);
+    setSchCoach(s.coachName);
+    setSchOpen(true);
+  };
+
+  const openAddFeePackage = () => {
+    setEditingPkgId(undefined);
+    setPkgName('');
+    setPkgSessions('8x Pertemuan');
+    setPkgPrice(250000);
+    setPkgLevel('Reguler');
+    setPkgDesc('');
+    setPkgOrder(feePackages.length + 1);
+    setPkgOpen(true);
+  };
+
+  const openEditFeePackage = (p: FeePackage) => {
+    setEditingPkgId(p.id);
+    setPkgName(p.name);
+    setPkgSessions(p.sessionInfo);
+    setPkgPrice(p.price);
+    setPkgLevel(p.programLevel || 'Semua Level');
+    setPkgDesc(p.description || '');
+    setPkgOrder(p.sortOrder ?? 1);
+    setPkgOpen(true);
+  };
+
+  const openAddAnnouncement = () => {
+    setEditingAnnId(undefined);
+    setAnnTitle('');
+    setAnnCat('Umum');
+    setAnnTarget('Semua Level');
+    setAnnContent('');
+    setAnnPinned(false);
+    setAnnDate(new Date().toISOString().slice(0, 10));
+    setAnnOpen(true);
+  };
+
+  const openEditAnnouncement = (ann: Announcement) => {
+    setEditingAnnId(ann.id);
+    setAnnTitle(ann.title);
+    setAnnCat(ann.category);
+    setAnnTarget(ann.targetLevel);
+    setAnnContent(ann.content);
+    setAnnPinned(ann.isPinned);
+    setAnnDate(ann.publishedDate);
+    setAnnOpen(true);
+  };
+
+  const openAddCoach = () => {
+    setEditingCchId(undefined);
+    setCchName('');
+    setCchRole('Pelatih Kelas Pemula');
+    setCchLicense('');
+    setCchSpec('');
+    setCchYears(3);
+    setCchBio('');
+    setCchPhotoUrl('');
+    setCchAssignedLevels([]);
+    setCchOpen(true);
+  };
+
+  const openEditCoach = (c: Coach) => {
+    setEditingCchId(c.id);
+    setCchName(c.name);
+    setCchRole(c.role);
+    setCchLicense(c.license);
+    setCchSpec(c.specialization);
+    setCchYears(c.experienceYears);
+    setCchBio(c.bio);
+    setCchPhotoUrl(c.photoUrl || '');
+    setCchAssignedLevels(c.assignedLevels ? [...c.assignedLevels] : []);
+    setCchOpen(true);
+  };
+
+  const handleAddVideo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setVidError(null);
+    let parsed = parseVideoEmbed(vidUrl);
+
+    if (!parsed && isTikTokShortUrl(vidUrl)) {
+      setVidBusy(true);
+      try {
+        const res = await fetch(
+          `/api/resolve-tiktok?url=${encodeURIComponent(vidUrl.trim())}`
+        );
+        const data = (await res.json().catch(() => null)) as {
+          videoId?: string;
+          embedUrl?: string;
+          cleanUrl?: string;
+          error?: string;
+        } | null;
+        if (!res.ok || !data?.embedUrl || !data?.cleanUrl) {
+          setVidError(
+            data?.error ||
+              'Tidak dapat membuka link pendek TikTok tersebut. Coba salin link panjang (tiktok.com/@username/video/...).'
+          );
+          setVidBusy(false);
+          return;
+        }
+        const verified = parseVideoEmbed(data.cleanUrl);
+        parsed = verified || (isSafeHttpUrl(data.embedUrl) && isSafeHttpUrl(data.cleanUrl)
+          ? {
+              platform: 'tiktok',
+              embedUrl: data.embedUrl,
+              cleanUrl: data.cleanUrl,
+            }
+          : null);
+      } catch {
+        setVidError(
+          'Gagal menghubungi layanan pembaca link pendek TikTok. Coba gunakan link panjang (tiktok.com/@username/video/...).'
+        );
+        setVidBusy(false);
+        return;
+      }
+    }
+
+    if (!parsed) {
+      setVidError(
+        'Link tidak valid. Tempel link YouTube, Instagram Reels, atau TikTok (tiktok.com/@username/video/... atau vt.tiktok.com/...).'
+      );
+      setVidBusy(false);
+      return;
+    }
+
+    setVidBusy(true);
+    try {
+      await saveGalleryVideo({
+        title: vidTitle.trim() || 'Video Bina Aquatik SC',
+        url: parsed.cleanUrl,
+        platform: parsed.platform,
+        embedUrl: parsed.embedUrl,
+      });
+      setVidTitle('');
+      setVidUrl('');
+      const platformLabel =
+        parsed.platform === 'youtube'
+          ? 'YouTube'
+          : parsed.platform === 'instagram'
+          ? 'Instagram'
+          : 'TikTok';
+      setFeedback(`Video ${platformLabel} berhasil ditambahkan ke Galeri.`);
+      await onRefreshData();
+    } catch (err) {
+      setVidError(err instanceof Error ? err.message : 'Gagal menambahkan video.');
+    } finally {
+      setVidBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Operasional &amp; Informasi Klub</h1>
         <p className="text-sm text-slate-500 mt-0.5">
-          Kelola jadwal kolam, kalender kejuaraan, pengumuman, tim pelatih, pendaftaran online, dan pengaturan klub.
+          Kelola jadwal kolam, info biaya, pengumuman, profil pelatih, galeri video, pendaftaran online, link Maps &amp; WhatsApp klub.
         </p>
       </div>
 
@@ -143,14 +373,16 @@ export function ClubInfoView({
       )}
 
       {/* Sub-navigation tabs */}
-      <div className="flex items-center gap-6 border-b border-slate-200 overflow-x-auto">
+      <div className="flex items-center gap-5 border-b border-slate-200 overflow-x-auto">
         {([
           ['jadwal', 'Jadwal Latihan'],
+          ['biaya', 'Info Biaya'],
           ['event', 'Event & Lomba'],
           ['pengumuman', 'Pengumuman'],
-          ['pelatih', 'Tim Pelatih'],
+          ['pelatih', 'Profil Pelatih'],
+          ['video', `Galeri Video (${galleryVideos.length})`],
           ['pendaftaran', `Pendaftaran (${pendingCount})`],
-          ['pengaturan', 'Pengaturan Klub'],
+          ['pengaturan', 'Lokasi, WA & Klub'],
         ] as [ClubSubTab, string][]).map(([key, label]) => (
           <button
             key={key}
@@ -171,7 +403,7 @@ export function ClubInfoView({
       {subTab === 'jadwal' && (
         <div className="space-y-4">
           <div className="flex justify-end">
-            <button type="button" onClick={() => setSchOpen(true)} className={primaryBtnClass}>
+            <button type="button" onClick={openAddSchedule} className={primaryBtnClass}>
               <Plus className="w-4 h-4" /> Tambah Jadwal
             </button>
           </div>
@@ -179,7 +411,7 @@ export function ClubInfoView({
             {schedules.map((s) => (
               <div key={s.id} className="bg-white border border-slate-200 rounded-xl p-5 flex items-start justify-between gap-4">
                 <div className="space-y-1">
-                  <p className="text-xs font-semibold text-sky-700">{s.programLevel}</p>
+                  <p className={`text-xs font-semibold ${levelTextColor(s.programLevel)}`}>{s.programLevel}</p>
                   <h3 className="text-base font-bold text-slate-900">{s.title}</h3>
                   <p className="text-sm text-slate-700 tabular-nums">
                     {s.dayOfWeek} · {s.startTime}–{s.endTime}
@@ -188,19 +420,92 @@ export function ClubInfoView({
                     {s.poolLocation} ({s.laneInfo}) · {s.coachName}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await deleteSchedule(s.id);
-                    await onRefreshData();
-                  }}
-                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditSchedule(s)}
+                    title="Edit jadwal"
+                    className="p-1.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-md cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!confirm(`Hapus jadwal "${s.title}"?`)) return;
+                      await deleteSchedule(s.id);
+                      await onRefreshData();
+                    }}
+                    title="Hapus jadwal"
+                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
+        </div>
+      )}
+
+      {/* INFO BIAYA */}
+      {subTab === 'biaya' && (
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <p className="text-xs text-slate-500">
+              Daftar paket biaya yang tampil di beranda website Bina Aquatik SC.
+            </p>
+            <button type="button" onClick={openAddFeePackage} className={primaryBtnClass}>
+              <Plus className="w-4 h-4" /> Tambah Paket Biaya
+            </button>
+          </div>
+          {feePackages.length === 0 ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
+              Belum ada paket biaya tersimpan. Klik <strong>Tambah Paket Biaya</strong> untuk menampilkan daftar harga di beranda.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {feePackages.map((p) => (
+                <div key={p.id} className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-semibold text-sky-700">{p.programLevel || 'Semua Level'}</p>
+                      <h3 className="text-base font-bold text-slate-900 mt-0.5">{p.name}</h3>
+                      <p className="text-xs text-slate-500 mt-0.5">{p.sessionInfo}</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditFeePackage(p)}
+                        title="Edit paket"
+                        className="p-1.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-md cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm(`Hapus paket "${p.name}"?`)) return;
+                          await deleteFeePackage(p.id);
+                          await onRefreshData();
+                        }}
+                        title="Hapus paket"
+                        className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-xl font-bold font-mono text-sky-800 tabular-nums">
+                    {formatRupiah(p.price)}
+                  </p>
+                  {p.description && (
+                    <p className="text-xs text-slate-600 leading-relaxed">{p.description}</p>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -256,7 +561,7 @@ export function ClubInfoView({
       {subTab === 'pengumuman' && (
         <div className="space-y-4">
           <div className="flex justify-end">
-            <button type="button" onClick={() => setAnnOpen(true)} className={primaryBtnClass}>
+            <button type="button" onClick={openAddAnnouncement} className={primaryBtnClass}>
               <Plus className="w-4 h-4" /> Buat Pengumuman
             </button>
           </div>
@@ -271,54 +576,227 @@ export function ClubInfoView({
                   <h3 className="text-base font-bold text-slate-900">{ann.title}</h3>
                   <p className="text-sm text-slate-600 leading-relaxed">{ann.content}</p>
                 </div>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    await deleteAnnouncement(ann.id);
-                    await onRefreshData();
-                  }}
-                  className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => openEditAnnouncement(ann)}
+                    title="Edit pengumuman"
+                    className="p-1.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-md cursor-pointer"
+                  >
+                    <Pencil className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!confirm(`Hapus pengumuman "${ann.title}"?`)) return;
+                      await deleteAnnouncement(ann.id);
+                      await onRefreshData();
+                    }}
+                    title="Hapus pengumuman"
+                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
         </div>
       )}
 
-      {/* TIM PELATIH */}
+      {/* PROFIL PELATIH */}
       {subTab === 'pelatih' && (
         <div className="space-y-4">
           <div className="flex justify-end">
-            <button type="button" onClick={() => setCchOpen(true)} className={primaryBtnClass}>
+            <button type="button" onClick={openAddCoach} className={primaryBtnClass}>
               <Plus className="w-4 h-4" /> Tambah Pelatih
             </button>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {coaches.map((c) => (
-              <div key={c.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-1.5">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-xs font-semibold text-sky-700">{c.role}</p>
-                    <h3 className="text-base font-bold text-slate-900">{c.name}</h3>
+            {coaches.map((c) => {
+              const hasPhoto = Boolean(c.photoUrl && isSafeHttpUrl(c.photoUrl));
+              const initials = c.name
+                .replace(/^coach\s+/i, '')
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((w) => w[0]?.toUpperCase() || '')
+                .join('');
+              return (
+                <div key={c.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3 min-w-0">
+                      {hasPhoto ? (
+                        <img
+                          src={c.photoUrl}
+                          alt={c.name}
+                          referrerPolicy="no-referrer"
+                          className="w-12 h-12 rounded-full object-cover border border-slate-200 shrink-0"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-full bg-sky-100 text-sky-800 font-bold text-sm flex items-center justify-center shrink-0">
+                          {initials || 'C'}
+                        </div>
+                      )}
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-sky-700 truncate">{c.role}</p>
+                        <h3 className="text-base font-bold text-slate-900 truncate">{c.name}</h3>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => openEditCoach(c)}
+                        title="Edit pelatih"
+                        className="p-1.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-md cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm(`Hapus profil ${c.name}?`)) return;
+                          await deleteCoach(c.id);
+                          await onRefreshData();
+                        }}
+                        title="Hapus pelatih"
+                        className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      await deleteCoach(c.id);
-                      await onRefreshData();
-                    }}
-                    className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  <p className="text-xs text-slate-500">{c.license} · {c.experienceYears} th</p>
+                  {c.assignedLevels && c.assignedLevels.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {c.assignedLevels.map((lvl) => (
+                        <span
+                          key={lvl}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded bg-slate-50 border border-slate-200 ${levelTextColor(lvl)}`}
+                        >
+                          {lvl}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-600 leading-relaxed">{c.bio}</p>
                 </div>
-                <p className="text-xs text-slate-500">{c.license} · {c.experienceYears} th</p>
-                <p className="text-xs text-slate-600 leading-relaxed pt-1">{c.bio}</p>
-              </div>
-            ))}
+              );
+            })}
           </div>
+        </div>
+      )}
+
+      {/* GALERI VIDEO */}
+      {subTab === 'video' && (
+        <div className="space-y-5">
+          <form onSubmit={handleAddVideo} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+            <div className="flex items-center gap-2">
+              <Video className="w-4 h-4 text-sky-700" />
+              <h2 className="text-base font-bold text-slate-900">Tambah Video YouTube / Instagram / TikTok</h2>
+            </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <FieldLabel required>Judul Video</FieldLabel>
+                <input
+                  required
+                  value={vidTitle}
+                  onChange={(e) => setVidTitle(e.target.value)}
+                  placeholder="Contoh: Highlight Kejurda 2026"
+                  className={inputClass}
+                />
+              </div>
+              <div>
+                <FieldLabel required>Link Video</FieldLabel>
+                <input
+                  required
+                  value={vidUrl}
+                  onChange={(e) => setVidUrl(e.target.value)}
+                  placeholder="Tempel link YouTube, Instagram Reels, atau TikTok."
+                  className={inputClass}
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Tempel link YouTube, Instagram Reels, atau TikTok.
+                </p>
+              </div>
+            </div>
+            {vidError && (
+              <p className="text-xs text-rose-700 font-medium">{vidError}</p>
+            )}
+            <div className="flex justify-end">
+              <button type="submit" disabled={vidBusy} className={primaryBtnClass}>
+                <Plus className="w-4 h-4" />
+                {vidBusy ? 'Menyimpan...' : 'Tambah ke Galeri'}
+              </button>
+            </div>
+          </form>
+
+          {galleryVideos.length === 0 ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center text-xs text-slate-500">
+              Belum ada video di Galeri. Tempel link YouTube, Instagram Reels, atau TikTok di atas agar tampil di section Prestasi/Galeri beranda.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {galleryVideos.map((v) => (
+                <div key={v.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+                  {v.platform === 'tiktok' ? (
+                    <div className="bg-slate-950 flex items-center justify-center py-2">
+                      <div className="w-full max-w-[300px] aspect-[9/16] max-h-[520px]">
+                        <iframe
+                          src={v.embedUrl}
+                          title={v.title}
+                          className="w-full h-full border-0"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                          allowFullScreen
+                          loading="lazy"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="aspect-video bg-slate-900">
+                      <iframe
+                        src={v.embedUrl}
+                        title={v.title}
+                        className="w-full h-full border-0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                      />
+                    </div>
+                  )}
+                  <div className="p-4 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <p className="text-[11px] font-semibold text-sky-700 uppercase">
+                        {v.platform}
+                      </p>
+                      <h3 className="text-sm font-bold text-slate-900 truncate">{v.title}</h3>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <a
+                        href={v.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="p-1.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-md"
+                        title="Buka link asli"
+                      >
+                        <ExternalLink className="w-4 h-4" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          if (!confirm(`Hapus video "${v.title}" dari galeri?`)) return;
+                          await deleteGalleryVideo(v.id);
+                          await onRefreshData();
+                        }}
+                        title="Hapus video"
+                        className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -442,16 +920,18 @@ export function ClubInfoView({
               await saveClubMeta({
                 clubName,
                 poolAddress,
+                googleMapsUrl,
+                whatsappNumber,
                 bankInfo,
                 adminContact,
                 seeded: Boolean(clubMeta?.seeded),
               });
-              setFeedback('Profil & info rekening klub berhasil diperbarui.');
+              setFeedback('Profil klub, link Google Maps, dan nomor WhatsApp berhasil diperbarui.');
               await onRefreshData();
             }}
             className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
           >
-            <h3 className="text-base font-bold text-slate-900">Profil Klub &amp; Info Pembayaran</h3>
+            <h3 className="text-base font-bold text-slate-900">Profil Klub, Lokasi Maps &amp; WhatsApp</h3>
             <div>
               <FieldLabel required>Nama Klub</FieldLabel>
               <input value={clubName} onChange={(e) => setClubName(e.target.value)} className={inputClass} required />
@@ -459,6 +939,25 @@ export function ClubInfoView({
             <div>
               <FieldLabel>Alamat Kolam Utama</FieldLabel>
               <input value={poolAddress} onChange={(e) => setPoolAddress(e.target.value)} className={inputClass} />
+            </div>
+            <div>
+              <FieldLabel>Link Google Maps Kolam</FieldLabel>
+              <input
+                type="url"
+                value={googleMapsUrl}
+                onChange={(e) => setGoogleMapsUrl(e.target.value)}
+                className={inputClass}
+                placeholder="https://maps.google.com/?q=..."
+              />
+            </div>
+            <div>
+              <FieldLabel>Nomor WhatsApp Melayang (Tombol Pojok Kanan Bawah)</FieldLabel>
+              <input
+                value={whatsappNumber}
+                onChange={(e) => setWhatsappNumber(e.target.value)}
+                className={inputClass}
+                placeholder="081234567890"
+              />
             </div>
             <div>
               <FieldLabel>Info Rekening Pembayaran SPP</FieldLabel>
@@ -488,9 +987,9 @@ export function ClubInfoView({
             className="bg-white border border-slate-200 rounded-xl p-6 space-y-4"
           >
             <div>
-              <h3 className="text-base font-bold text-slate-900">Tambah Akses Pelatih / Admin</h3>
+              <h3 className="text-base font-bold text-slate-900">Tambah Akses Pelatih / Admin (UID)</h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Masukkan Firebase UID pelatih/pengurus agar mereka dapat ikut mengelola absensi, PB, dan anggota.
+                Masukkan Firebase UID pelatih/pengurus jika ingin memberi akses penuh lewat UID. Untuk login pelatih biasa, gunakan menu <strong>Akun Pelatih</strong>.
               </p>
             </div>
             <div>
@@ -519,23 +1018,32 @@ export function ClubInfoView({
         </div>
       )}
 
-      {/* Modal Tambah Jadwal */}
-      <Modal open={schOpen} onClose={() => setSchOpen(false)} title="Tambah Jadwal Latihan">
+      {/* Modal Tambah/Edit Jadwal */}
+      <Modal
+        open={schOpen}
+        onClose={() => setSchOpen(false)}
+        title={editingSchId ? 'Edit Jadwal Latihan' : 'Tambah Jadwal Latihan'}
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await saveSchedule({
-              title: schTitle,
-              programLevel: schLevel,
-              dayOfWeek: schDay,
-              startTime: schStart,
-              endTime: schEnd,
-              poolLocation: schPool,
-              laneInfo: schLane,
-              coachName: schCoach,
-            });
+            await saveSchedule(
+              {
+                title: schTitle,
+                programLevel: schLevel,
+                dayOfWeek: schDay,
+                startTime: schStart,
+                endTime: schEnd,
+                poolLocation: schPool,
+                laneInfo: schLane,
+                coachName: schCoach,
+              },
+              editingSchId
+            );
             setSchOpen(false);
+            setEditingSchId(undefined);
             setSchTitle('');
+            setFeedback('Jadwal latihan berhasil disimpan.');
             await onRefreshData();
           }}
           className="space-y-4"
@@ -569,7 +1077,7 @@ export function ClubInfoView({
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <FieldLabel required>Kolam</FieldLabel>
+              <FieldLabel required>Lokasi Kolam</FieldLabel>
               <input required value={schPool} onChange={(e) => setSchPool(e.target.value)} className={inputClass} />
             </div>
             <div>
@@ -584,6 +1092,71 @@ export function ClubInfoView({
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setSchOpen(false)} className={secondaryBtnClass}>Batal</button>
             <button type="submit" className={primaryBtnClass}>Simpan Jadwal</button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Modal Tambah/Edit Paket Biaya */}
+      <Modal
+        open={pkgOpen}
+        onClose={() => setPkgOpen(false)}
+        title={editingPkgId ? 'Edit Paket Biaya' : 'Tambah Paket Biaya'}
+      >
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            await saveFeePackage(
+              {
+                name: pkgName,
+                sessionInfo: pkgSessions,
+                price: pkgPrice,
+                programLevel: pkgLevel,
+                description: pkgDesc,
+                sortOrder: pkgOrder,
+              },
+              editingPkgId
+            );
+            setPkgOpen(false);
+            setEditingPkgId(undefined);
+            setFeedback('Info paket biaya berhasil disimpan.');
+            await onRefreshData();
+          }}
+          className="space-y-4"
+        >
+          <div>
+            <FieldLabel required>Nama Paket</FieldLabel>
+            <input required value={pkgName} onChange={(e) => setPkgName(e.target.value)} placeholder="Contoh: Paket Reguler 8x Pertemuan" className={inputClass} />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel required>Jumlah Pertemuan</FieldLabel>
+              <input required value={pkgSessions} onChange={(e) => setPkgSessions(e.target.value)} placeholder="Contoh: 8x Pertemuan / Bulanan" className={inputClass} />
+            </div>
+            <div>
+              <FieldLabel required>Harga (Rp)</FieldLabel>
+              <input type="number" min={0} step={5000} required value={pkgPrice} onChange={(e) => setPkgPrice(Number(e.target.value) || 0)} className={`${inputClass} font-mono`} />
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel>Kelas</FieldLabel>
+              <select value={pkgLevel} onChange={(e) => setPkgLevel(e.target.value as ProgramLevel | 'Semua Level')} className={inputClass}>
+                <option value="Semua Level">Semua Level</option>
+                {PROGRAM_LEVELS.map((l) => <option key={l} value={l}>{l}</option>)}
+              </select>
+            </div>
+            <div>
+              <FieldLabel>Urutan Tampil</FieldLabel>
+              <input type="number" min={0} value={pkgOrder} onChange={(e) => setPkgOrder(Number(e.target.value) || 0)} className={`${inputClass} font-mono`} />
+            </div>
+          </div>
+          <div>
+            <FieldLabel>Keterangan Singkat (opsional)</FieldLabel>
+            <textarea rows={2} value={pkgDesc} onChange={(e) => setPkgDesc(e.target.value)} className={inputClass} />
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setPkgOpen(false)} className={secondaryBtnClass}>Batal</button>
+            <button type="submit" className={primaryBtnClass}>Simpan Paket</button>
           </div>
         </form>
       </Modal>
@@ -670,23 +1243,32 @@ export function ClubInfoView({
         </form>
       </Modal>
 
-      {/* Modal Tambah Pengumuman */}
-      <Modal open={annOpen} onClose={() => setAnnOpen(false)} title="Buat Pengumuman Klub">
+      {/* Modal Tambah/Edit Pengumuman */}
+      <Modal
+        open={annOpen}
+        onClose={() => setAnnOpen(false)}
+        title={editingAnnId ? 'Edit Pengumuman Klub' : 'Buat Pengumuman Klub'}
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await saveAnnouncement({
-              title: annTitle,
-              category: annCat,
-              content: annContent,
-              authorName: 'Admin Bina Aquatik',
-              isPinned: annPinned,
-              targetLevel: annTarget,
-              publishedDate: new Date().toISOString().slice(0, 10),
-            });
+            await saveAnnouncement(
+              {
+                title: annTitle,
+                category: annCat,
+                content: annContent,
+                authorName: 'Admin Bina Aquatik',
+                isPinned: annPinned,
+                targetLevel: annTarget,
+                publishedDate: annDate || new Date().toISOString().slice(0, 10),
+              },
+              editingAnnId
+            );
             setAnnOpen(false);
+            setEditingAnnId(undefined);
             setAnnTitle('');
             setAnnContent('');
+            setFeedback('Pengumuman berhasil disimpan & tampil di beranda serta portal orang tua.');
             await onRefreshData();
           }}
           className="space-y-4"
@@ -719,31 +1301,46 @@ export function ClubInfoView({
           </div>
           <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
             <input type="checkbox" checked={annPinned} onChange={(e) => setAnnPinned(e.target.checked)} />
-            Sematkan di bagian paling atas Portal Orang Tua
+            Sematkan di bagian paling atas Beranda &amp; Portal Orang Tua
           </label>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setAnnOpen(false)} className={secondaryBtnClass}>Batal</button>
-            <button type="submit" className={primaryBtnClass}>Terbitkan</button>
+            <button type="submit" className={primaryBtnClass}>
+              {editingAnnId ? 'Simpan Perubahan' : 'Terbitkan'}
+            </button>
           </div>
         </form>
       </Modal>
 
-      {/* Modal Tambah Pelatih */}
-      <Modal open={cchOpen} onClose={() => setCchOpen(false)} title="Tambah Data Pelatih">
+      {/* Modal Tambah/Edit Pelatih */}
+      <Modal
+        open={cchOpen}
+        onClose={() => setCchOpen(false)}
+        title={editingCchId ? 'Edit Profil Pelatih' : 'Tambah Profil Pelatih'}
+      >
         <form
           onSubmit={async (e) => {
             e.preventDefault();
-            await saveCoach({
-              name: cchName,
-              role: cchRole,
-              license: cchLicense,
-              specialization: cchSpec,
-              experienceYears: cchYears,
-              bio: cchBio,
-            });
+            await saveCoach(
+              {
+                name: cchName,
+                role: cchRole,
+                license: cchLicense,
+                specialization: cchSpec,
+                experienceYears: cchYears,
+                bio: cchBio,
+                photoUrl: cchPhotoUrl,
+                assignedLevels: cchAssignedLevels,
+              },
+              editingCchId
+            );
             setCchOpen(false);
+            setEditingCchId(undefined);
             setCchName('');
             setCchBio('');
+            setCchPhotoUrl('');
+            setCchAssignedLevels([]);
+            setFeedback('Profil pelatih berhasil disimpan.');
             await onRefreshData();
           }}
           className="space-y-4"
@@ -771,6 +1368,56 @@ export function ClubInfoView({
           <div>
             <FieldLabel required>Spesialisasi</FieldLabel>
             <input required value={cchSpec} onChange={(e) => setCchSpec(e.target.value)} className={inputClass} />
+          </div>
+          <div>
+            <FieldLabel>URL Foto Pelatih (opsional)</FieldLabel>
+            <div className="flex items-center gap-3">
+              <input
+                type="url"
+                value={cchPhotoUrl}
+                onChange={(e) => setCchPhotoUrl(e.target.value)}
+                placeholder="https://..."
+                className={inputClass}
+              />
+              {cchPhotoUrl && isSafeHttpUrl(cchPhotoUrl) && (
+                <img
+                  src={cchPhotoUrl}
+                  alt="Preview"
+                  referrerPolicy="no-referrer"
+                  className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                />
+              )}
+            </div>
+          </div>
+          <div>
+            <FieldLabel>Kelas yang Dipegang</FieldLabel>
+            <div className="flex flex-wrap gap-2">
+              {PROGRAM_LEVELS.map((lvl) => {
+                const checked = cchAssignedLevels.includes(lvl);
+                return (
+                  <label
+                    key={lvl}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs rounded-lg border cursor-pointer select-none ${
+                      checked
+                        ? 'bg-sky-50 border-sky-300 text-sky-900 font-semibold'
+                        : 'bg-white border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setCchAssignedLevels((prev) =>
+                          prev.includes(lvl) ? prev.filter((x) => x !== lvl) : [...prev, lvl]
+                        )
+                      }
+                      className="rounded border-slate-300 text-sky-600"
+                    />
+                    {lvl}
+                  </label>
+                );
+              })}
+            </div>
           </div>
           <div>
             <FieldLabel>Bio Singkat</FieldLabel>

@@ -89,7 +89,12 @@ export function ResilientImage({
 export function levelTextColor(level: ProgramLevel | string): string {
   switch (level) {
     case 'Pemula':
+    case 'Reguler':
       return 'text-teal-700';
+    case 'Privat':
+      return 'text-cyan-700';
+    case 'Privat Istimewa':
+      return 'text-violet-700';
     case 'Lanjutan':
       return 'text-sky-700';
     case 'Pra-Atlet':
@@ -120,6 +125,7 @@ export function statusTextColor(status: string): string {
     case 'Alfa':
     case 'Nonaktif':
     case 'Belum Bayar':
+    case 'Terlambat':
     case 'Ditolak':
     case 'Perlu Pendampingan Ekstra':
       return 'text-rose-700';

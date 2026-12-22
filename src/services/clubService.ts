@@ -14,21 +14,40 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
+  addDaysToDateStr,
   clampStr,
+  DEFAULT_HONOR_RATES,
+  FLAT_COMBINED_ATHLETE_LEVELS,
+  formatPeriodID,
+  getDayNameID,
+  getGraceEndDate,
+  getHonorSchemeForLevel,
+  getMonthRoutineDate,
+  isMonthlySppLevel,
+  isPackageLevel,
+  makeHonorDocId,
   sanitizeMemberCode,
+  SPP_LEAD_DAYS,
+  SPP_MONTHLY_AMOUNT,
   type Announcement,
   type Attendance,
   type ClubMeta,
   type Coach,
   type CoachAccount,
+  type CoachHonor,
   type Evaluation,
+  type FeePackage,
+  type GalleryVideo,
+  type HonorScheme,
   type Invoice,
   type Member,
   type MemberPrivateContact,
   type PbRecord,
   type ProgramLevel,
   type Registration,
+  type ReportCard,
   type Schedule,
+  type SessionSlot,
   type SwimEvent,
 } from '../types/club';
 
@@ -75,21 +94,60 @@ export async function fetchCoachAccounts(): Promise<CoachAccount[]> {
 export async function addCoachAccount(input: {
   email: string;
   name: string;
+  assignedLevels?: ProgramLevel[];
+  honorRates?: Partial<Record<ProgramLevel, number>>;
   addedBy: string;
 }): Promise<string> {
   const cleanEmail = clampStr(input.email.toLowerCase(), 160);
   const cleanName = clampStr(input.name, 100);
   const cleanAddedBy = clampStr(input.addedBy, 160);
+  const assignedLevels = input.assignedLevels ? input.assignedLevels.slice(0, 7) : undefined;
+  const honorRates = input.honorRates
+    ? Object.fromEntries(
+        Object.entries(input.honorRates)
+          .slice(0, 7)
+          .map(([k, v]) => [k, Math.max(0, Math.min(10000000, Number(v) || 0))])
+      )
+    : undefined;
   try {
     await setDoc(doc(db, 'coach_accounts', cleanEmail), {
       email: cleanEmail,
       name: cleanName,
+      ...(assignedLevels ? { assignedLevels } : {}),
+      ...(honorRates ? { honorRates } : {}),
       addedBy: cleanAddedBy,
       createdAt: serverTimestamp(),
     });
     return cleanEmail;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `coach_accounts/${cleanEmail}`);
+  }
+}
+
+export async function updateCoachAccount(
+  email: string,
+  input: {
+    name: string;
+    assignedLevels: ProgramLevel[];
+    honorRates: Partial<Record<ProgramLevel, number>>;
+    addedBy: string;
+  }
+): Promise<void> {
+  const cleanEmail = clampStr(email.toLowerCase(), 160);
+  const cleanRates = Object.fromEntries(
+    Object.entries(input.honorRates)
+      .slice(0, 7)
+      .map(([k, v]) => [k, Math.max(0, Math.min(10000000, Number(v) || 0))])
+  );
+  try {
+    await updateDoc(doc(db, 'coach_accounts', cleanEmail), {
+      name: clampStr(input.name, 100),
+      assignedLevels: input.assignedLevels.slice(0, 7),
+      honorRates: cleanRates,
+      addedBy: clampStr(input.addedBy, 160),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `coach_accounts/${cleanEmail}`);
   }
 }
 
@@ -262,6 +320,42 @@ export async function fetchPublicCoaches(): Promise<Coach[]> {
   }
 }
 
+export async function fetchPublicFeePackages(): Promise<FeePackage[]> {
+  try {
+    const q = query(
+      collection(db, 'fee_packages'),
+      where('visibility', '==', 'public'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<FeePackage, 'id'>) }))
+      .sort((a, b) => (a.sortOrder ?? 99) - (b.sortOrder ?? 99) || a.price - b.price);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'fee_packages');
+  }
+}
+
+export async function fetchPublicGalleryVideos(): Promise<GalleryVideo[]> {
+  try {
+    const q = query(
+      collection(db, 'gallery_videos'),
+      where('visibility', '==', 'public'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<GalleryVideo, 'id'>) }))
+      .sort((a, b) => {
+        const aMs = a.createdAt?.toMillis?.() || 0;
+        const bMs = b.createdAt?.toMillis?.() || 0;
+        return bMs - aMs;
+      });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'gallery_videos');
+  }
+}
+
 export async function fetchClubMeta(): Promise<ClubMeta | null> {
   try {
     const snap = await getDoc(doc(db, 'club_meta', 'main'));
@@ -350,11 +444,13 @@ export async function saveMember(
   existingId?: string
 ): Promise<string> {
   const id = existingId || makeId('mbr');
+  const firstPaymentDate = clampStr(input.firstPaymentDate || '', 20);
   const payload = {
     memberCode: sanitizeMemberCode(input.memberCode),
     fullName: clampStr(input.fullName, 100),
     nickname: clampStr(input.nickname, 40),
     birthYear: Number(input.birthYear),
+    ...(firstPaymentDate ? { firstPaymentDate } : {}),
     gender: input.gender,
     programLevel: input.programLevel,
     groupName: clampStr(input.groupName, 60),
@@ -393,11 +489,17 @@ export async function promoteMemberLevel(memberId: string, nextLevel: ProgramLev
       groupName:
         nextLevel === 'Pemula'
           ? 'Pemula Dasar'
-          : nextLevel === 'Lanjutan'
-            ? 'Lanjutan Reguler'
-            : nextLevel === 'Pra-Atlet'
-              ? 'Pra-Atlet KU'
-              : 'Skuad Atlet Utama',
+          : nextLevel === 'Reguler'
+            ? 'Kelas Reguler'
+            : nextLevel === 'Privat'
+              ? 'Kelas Privat'
+              : nextLevel === 'Privat Istimewa'
+                ? 'Kelas Privat Istimewa'
+                : nextLevel === 'Lanjutan'
+                  ? 'Lanjutan Reguler'
+                  : nextLevel === 'Pra-Atlet'
+                    ? 'Pra-Atlet KU'
+                    : 'Skuad Atlet Utama',
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -506,6 +608,8 @@ export async function logAttendanceWithQuotaUpdate(
   newSessionUsedValue: number
 ): Promise<string> {
   const id = makeId('att');
+  const cleanCoachEmail = clampStr((input.coachEmail || '').toLowerCase(), 160);
+  const slot: SessionSlot = input.sessionSlot || 'Sore';
   const batch = writeBatch(db);
   batch.set(doc(db, 'attendance', id), {
     memberId: input.memberId,
@@ -518,6 +622,8 @@ export async function logAttendanceWithQuotaUpdate(
     status: input.status,
     materialCovered: clampStr(input.materialCovered, 160),
     coachName: clampStr(input.coachName, 80),
+    coachEmail: cleanCoachEmail,
+    sessionSlot: slot,
     notes: clampStr(input.notes, 250),
     visibility: 'public',
     createdAt: serverTimestamp(),
@@ -536,9 +642,67 @@ export async function logAttendanceWithQuotaUpdate(
   }
 }
 
-export async function deleteAttendanceRecord(id: string): Promise<void> {
+export async function updateAttendanceRecord(
+  existing: Attendance,
+  patch: {
+    status: Attendance['status'];
+    sessionSlot: SessionSlot;
+    coachName: string;
+    coachEmail: string;
+    materialCovered?: string;
+    notes: string;
+  },
+  member?: Member
+): Promise<void> {
+  const batch = writeBatch(db);
+  const wasPresent = existing.status === 'Hadir';
+  const isNowPresent = patch.status === 'Hadir';
+  const hasQuota = member ? member.sessionQuota > 0 : existing.totalSessions > 0;
+  const delta = hasQuota ? (isNowPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
+  const nextUsed = member
+    ? Math.max(0, Math.min(1000, member.sessionUsed + delta))
+    : Math.max(0, Math.min(1000, existing.sessionNumber + delta));
+
+  batch.update(doc(db, 'attendance', existing.id), {
+    status: patch.status,
+    sessionSlot: patch.sessionSlot,
+    coachName: clampStr(patch.coachName, 80),
+    coachEmail: clampStr((patch.coachEmail || '').toLowerCase(), 160),
+    materialCovered: clampStr(patch.materialCovered ?? existing.materialCovered, 160),
+    notes: clampStr(patch.notes || '', 250),
+    sessionNumber: hasQuota ? nextUsed : existing.sessionNumber,
+  });
+
+  if (member && delta !== 0) {
+    batch.update(doc(db, 'members', member.id), {
+      sessionUsed: nextUsed,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
   try {
-    await deleteDoc(doc(db, 'attendance', id));
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `attendance/${existing.id}`);
+  }
+}
+
+export async function deleteAttendanceRecord(
+  id: string,
+  options?: { existing?: Attendance; member?: Member }
+): Promise<void> {
+  try {
+    if (options?.existing && options.member && options.member.sessionQuota > 0 && options.existing.status === 'Hadir') {
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'attendance', id));
+      batch.update(doc(db, 'members', options.member.id), {
+        sessionUsed: Math.max(0, options.member.sessionUsed - 1),
+        updatedAt: serverTimestamp(),
+      });
+      await batch.commit();
+    } else {
+      await deleteDoc(doc(db, 'attendance', id));
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `attendance/${id}`);
   }
@@ -769,6 +933,8 @@ export async function saveCoach(
   existingId?: string
 ): Promise<string> {
   const id = existingId || makeId('cch');
+  const photoUrl = clampStr(input.photoUrl || '', 500);
+  const assignedLevels = input.assignedLevels ? input.assignedLevels.slice(0, 7) : [];
   const payload = {
     name: clampStr(input.name, 80),
     role: clampStr(input.role, 80),
@@ -776,6 +942,8 @@ export async function saveCoach(
     specialization: clampStr(input.specialization, 120),
     experienceYears: Math.max(0, Math.min(60, Number(input.experienceYears) || 0)),
     bio: clampStr(input.bio, 300),
+    photoUrl,
+    assignedLevels,
     visibility: 'public' as const,
     updatedAt: serverTimestamp(),
   };
@@ -799,11 +967,74 @@ export async function deleteCoach(id: string): Promise<void> {
   }
 }
 
+export async function saveFeePackage(
+  input: Omit<FeePackage, 'id' | 'visibility' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || makeId('pkg');
+  const payload = {
+    name: clampStr(input.name, 100),
+    sessionInfo: clampStr(input.sessionInfo, 60),
+    price: Math.max(0, Math.min(50000000, Number(input.price) || 0)),
+    programLevel: input.programLevel || 'Semua Level',
+    description: clampStr(input.description || '', 300),
+    sortOrder: Math.max(0, Math.min(1000, Number(input.sortOrder) || 0)),
+    visibility: 'public' as const,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    if (existingId) {
+      await updateDoc(doc(db, 'fee_packages', id), payload);
+    } else {
+      await setDoc(doc(db, 'fee_packages', id), payload);
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `fee_packages/${id}`);
+  }
+}
+
+export async function deleteFeePackage(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'fee_packages', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `fee_packages/${id}`);
+  }
+}
+
+export async function saveGalleryVideo(
+  input: Omit<GalleryVideo, 'id' | 'visibility' | 'createdAt'>
+): Promise<string> {
+  const id = makeId('vid');
+  try {
+    await setDoc(doc(db, 'gallery_videos', id), {
+      title: clampStr(input.title, 120),
+      url: clampStr(input.url, 500),
+      platform: input.platform,
+      embedUrl: clampStr(input.embedUrl, 500),
+      visibility: 'public' as const,
+      createdAt: serverTimestamp(),
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `gallery_videos/${id}`);
+  }
+}
+
+export async function deleteGalleryVideo(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'gallery_videos', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `gallery_videos/${id}`);
+  }
+}
+
 export async function submitRegistration(
   input: Omit<Registration, 'id' | 'status' | 'createdAt' | 'updatedAt'>
 ): Promise<string> {
   const id = makeId('reg');
   const birthDate = clampStr(input.birthDate || '', 20);
+  const address = clampStr(input.address || '', 250);
   try {
     await setDoc(doc(db, 'registrations', id), {
       ownerId: input.ownerId,
@@ -814,6 +1045,7 @@ export async function submitRegistration(
       programLevel: input.programLevel,
       eventTitle: clampStr(input.eventTitle, 120),
       ...(birthDate ? { birthDate } : {}),
+      ...(address ? { address } : {}),
       phone: clampStr(input.phone, 30),
       email: clampStr(input.email.toLowerCase(), 160),
       notes: clampStr(input.notes, 500),
@@ -894,14 +1126,20 @@ export async function approveNewMemberRegistration(
     const groupName =
       level === 'Pemula'
         ? 'Pemula Dasar'
-        : level === 'Lanjutan'
-          ? 'Lanjutan Reguler'
-          : level === 'Pra-Atlet'
-            ? 'Pra-Atlet KU'
-            : 'Skuad Atlet Utama';
+        : level === 'Reguler'
+          ? 'Kelas Reguler'
+          : level === 'Privat'
+            ? 'Kelas Privat'
+            : level === 'Privat Istimewa'
+              ? 'Kelas Privat Istimewa'
+              : level === 'Lanjutan'
+                ? 'Lanjutan Reguler'
+                : level === 'Pra-Atlet'
+                  ? 'Pra-Atlet KU'
+                  : 'Skuad Atlet Utama';
     const coachName = clampStr(coaches[0]?.name || 'Coach Rina Sari', 80);
     const joinDate = new Date().toISOString().slice(0, 10);
-    const sessionQuota = level === 'Pemula' ? 8 : level === 'Lanjutan' ? 12 : 0;
+    const sessionQuota = isPackageLevel(level) ? 8 : 0;
 
     await setDoc(memberRef, {
       memberCode,
@@ -928,7 +1166,7 @@ export async function approveNewMemberRegistration(
       parentPhone: clampStr(reg.phone, 30),
       parentEmail: clampStr(reg.email.toLowerCase(), 160),
       parentUserId: clampStr(reg.ownerId, 128),
-      address: '',
+      address: clampStr(reg.address || '', 250),
       emergencyContact: clampStr(reg.phone, 120),
       medicalNotes: '',
       updatedAt: serverTimestamp(),
@@ -946,6 +1184,132 @@ export async function approveNewMemberRegistration(
   }
 }
 
+/**
+ * Idempotently generate monthly Rp250.000 SPP invoices (H-3 before routine date)
+ * for active Lanjutan, Pra-Atlet, and Atlet members with firstPaymentDate set.
+ * Also marks overdue 'Belum Bayar' invoices past routine date + 5 days as 'Terlambat'.
+ * Runs strictly for Admin.
+ */
+export async function ensureMonthlySppInvoices(
+  members: Member[],
+  existingInvoices: Invoice[]
+): Promise<{ createdCount: number; markedLateCount: number }> {
+  const now = new Date();
+  const today = now.toISOString().slice(0, 10);
+  const existingIds = new Set(existingInvoices.map((i) => i.id));
+  const existingMemberPeriods = new Set(
+    existingInvoices
+      .filter((i) => i.category === 'SPP Bulanan')
+      .map((i) => `${i.memberId}__${i.period.toLowerCase()}`)
+  );
+
+  let createdCount = 0;
+  let markedLateCount = 0;
+
+  // 1. Mark unpaid invoices past 5-day grace period as Terlambat
+  for (const inv of existingInvoices) {
+    if (inv.status === 'Belum Bayar' && inv.dueDate) {
+      const graceEnd = getGraceEndDate(inv.dueDate);
+      if (graceEnd && today > graceEnd) {
+        try {
+          await updateDoc(doc(db, 'invoices', inv.id), {
+            status: 'Terlambat',
+            updatedAt: serverTimestamp(),
+          });
+          markedLateCount += 1;
+        } catch {
+          // Non-fatal per invoice
+        }
+      }
+    }
+  }
+
+  // 2. Check current month and next month for H-3 trigger
+  const candidateMonths = [
+    { year: now.getFullYear(), monthIndex: now.getMonth() },
+    {
+      year: now.getMonth() === 11 ? now.getFullYear() + 1 : now.getFullYear(),
+      monthIndex: (now.getMonth() + 1) % 12,
+    },
+  ];
+
+  for (const member of members) {
+    if (member.status !== 'Aktif') continue;
+    if (!isMonthlySppLevel(member.programLevel)) continue;
+    if (!member.firstPaymentDate || !/^\d{4}-\d{2}-\d{2}$/.test(member.firstPaymentDate)) {
+      continue;
+    }
+
+    const firstYm = member.firstPaymentDate.slice(0, 7);
+    const anchorDay = parseInt(member.firstPaymentDate.slice(8, 10), 10);
+    if (!Number.isFinite(anchorDay) || anchorDay < 1 || anchorDay > 31) continue;
+
+    let cachedContact: MemberPrivateContact | null | undefined = undefined;
+
+    for (const { year, monthIndex } of candidateMonths) {
+      const ym = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
+      if (ym < firstYm) continue;
+
+      const routineDate = getMonthRoutineDate(year, monthIndex, anchorDay);
+      const triggerDate = addDaysToDateStr(routineDate, -SPP_LEAD_DAYS);
+      if (today < triggerDate) continue;
+
+      const ymCompact = ym.replace('-', '');
+      const docId = `inv_spp_${member.id}_${ymCompact}`;
+      const period = formatPeriodID(year, monthIndex);
+      if (
+        existingIds.has(docId) ||
+        existingMemberPeriods.has(`${member.id}__${period.toLowerCase()}`)
+      ) {
+        continue;
+      }
+
+      if (cachedContact === undefined) {
+        cachedContact = await fetchMemberPrivateContact(member.id);
+      }
+
+      const graceEnd = getGraceEndDate(routineDate);
+      const initialStatus = graceEnd && today > graceEnd ? 'Terlambat' : 'Belum Bayar';
+
+      try {
+        const ref = doc(db, 'invoices', docId);
+        const snap = await getDoc(ref);
+        if (snap.exists()) {
+          existingIds.add(docId);
+          continue;
+        }
+        await setDoc(ref, {
+          invoiceNumber: `SPP-${ymCompact}-${member.memberCode.slice(-3)}`,
+          memberId: member.id,
+          memberCode: sanitizeMemberCode(member.memberCode),
+          memberName: clampStr(member.fullName, 100),
+          programLevel: member.programLevel,
+          parentUserId: clampStr(cachedContact?.parentUserId || '', 128),
+          parentEmail: clampStr((cachedContact?.parentEmail || '').toLowerCase(), 160),
+          title: clampStr(`SPP Bulanan ${member.programLevel}`, 120),
+          category: 'SPP Bulanan',
+          period: clampStr(period, 40),
+          amount: SPP_MONTHLY_AMOUNT,
+          dueDate: routineDate,
+          status: initialStatus,
+          paymentMethod: '',
+          paidDate: '',
+          notes: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        existingIds.add(docId);
+        existingMemberPeriods.add(`${member.id}__${period.toLowerCase()}`);
+        createdCount += 1;
+      } catch {
+        // Non-fatal per member/month
+      }
+    }
+  }
+
+  return { createdCount, markedLateCount };
+}
+
 export async function saveClubMeta(
   meta: Omit<ClubMeta, 'updatedAt'>
 ): Promise<void> {
@@ -953,6 +1317,8 @@ export async function saveClubMeta(
     await setDoc(doc(db, 'club_meta', 'main'), {
       clubName: clampStr(meta.clubName, 100),
       poolAddress: clampStr(meta.poolAddress, 200),
+      googleMapsUrl: clampStr(meta.googleMapsUrl || '', 500),
+      whatsappNumber: clampStr(meta.whatsappNumber || '', 30),
       bankInfo: clampStr(meta.bankInfo, 160),
       adminContact: clampStr(meta.adminContact, 100),
       seeded: Boolean(meta.seeded),
@@ -1548,3 +1914,546 @@ export async function seedSampleClubData(): Promise<boolean> {
     handleFirestoreError(error, OperationType.WRITE, 'batch_seed_3');
   }
 }
+
+// --- 3-Month Report Cards (Rapot Perkembangan) ---
+export async function fetchPublicReportCards(): Promise<ReportCard[]> {
+  try {
+    const q = query(
+      collection(db, 'report_cards'),
+      where('visibility', '==', 'public'),
+      limit(300)
+    );
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<ReportCard, 'id'>) }))
+      .sort((a, b) => b.evaluatedDate.localeCompare(a.evaluatedDate));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'report_cards');
+  }
+}
+
+export async function saveReportCard(
+  input: Omit<ReportCard, 'id' | 'visibility' | 'createdAt' | 'updatedAt'>,
+  existingId?: string
+): Promise<string> {
+  const id = existingId || makeId('rpt');
+  const clampStar = (n: number) => Math.max(1, Math.min(5, Math.round(Number(n) || 1)));
+  const payload = {
+    memberId: input.memberId,
+    memberCode: sanitizeMemberCode(input.memberCode),
+    memberName: clampStr(input.memberName, 100),
+    programLevel: input.programLevel,
+    period: clampStr(input.period, 60),
+    periodStart: clampStr(input.periodStart, 20),
+    periodEnd: clampStr(input.periodEnd, 20),
+    attendancePresent: Math.max(0, Math.min(500, Math.round(Number(input.attendancePresent) || 0))),
+    attendanceTotal: Math.max(0, Math.min(500, Math.round(Number(input.attendanceTotal) || 0))),
+    ratings: {
+      freestyle: clampStar(input.ratings.freestyle),
+      breaststroke: clampStar(input.ratings.breaststroke),
+      backstroke: clampStar(input.ratings.backstroke),
+      butterfly: clampStar(input.ratings.butterfly),
+      startTurn: clampStar(input.ratings.startTurn),
+      discipline: clampStar(input.ratings.discipline),
+      spirit: clampStar(input.ratings.spirit),
+      courage: clampStar(input.ratings.courage),
+    },
+    pb50m: {
+      freestylePrev: clampStr(input.pb50m.freestylePrev || '', 16),
+      freestyleCurr: clampStr(input.pb50m.freestyleCurr || '', 16),
+      breaststrokePrev: clampStr(input.pb50m.breaststrokePrev || '', 16),
+      breaststrokeCurr: clampStr(input.pb50m.breaststrokeCurr || '', 16),
+      backstrokePrev: clampStr(input.pb50m.backstrokePrev || '', 16),
+      backstrokeCurr: clampStr(input.pb50m.backstrokeCurr || '', 16),
+      butterflyPrev: clampStr(input.pb50m.butterflyPrev || '', 16),
+      butterflyCurr: clampStr(input.pb50m.butterflyCurr || '', 16),
+    },
+    coachNotes: clampStr(input.coachNotes || '', 600),
+    nextTargets: clampStr(input.nextTargets || '', 600),
+    coachName: clampStr(input.coachName, 80),
+    evaluatedDate: clampStr(input.evaluatedDate, 20),
+    visibility: 'public' as const,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    if (existingId) {
+      const { memberId: _omit, ...updatePayload } = payload;
+      await updateDoc(doc(db, 'report_cards', id), updatePayload);
+    } else {
+      await setDoc(doc(db, 'report_cards', id), {
+        ...payload,
+        createdAt: serverTimestamp(),
+      });
+    }
+    return id;
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existingId ? OperationType.UPDATE : OperationType.CREATE,
+      `report_cards/${id}`
+    );
+  }
+}
+
+export async function deleteReportCard(id: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'report_cards', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `report_cards/${id}`);
+  }
+}
+
+// --- Coach Honor Automation & Admin Recap ---
+export async function fetchCoachHonors(): Promise<CoachHonor[]> {
+  try {
+    const q = query(collection(db, 'coach_honors'), limit(500));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as Omit<CoachHonor, 'id'>) }))
+      .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'coach_honors');
+  }
+}
+
+/**
+ * Recompute coach honors deterministically from attendance rows on a specific date.
+ * - Per-athlete classes (Pemula, Reguler, Privat, Privat Istimewa): counted ONLY for status 'Hadir'.
+ * - Flat combined classes (Pra-Atlet + Atlet): counted ONCE per (coachEmail, sessionDate, sessionSlot).
+ * - Other flat classes (Lanjutan): counted once per (coachEmail, sessionDate, sessionSlot).
+ * - Already-paid ('Sudah Dibayar') honor docs are never modified or deleted.
+ */
+export async function syncCoachHonorsForDate(options: {
+  sessionDate: string;
+  coachAccounts: CoachAccount[];
+  fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
+  filterCoachEmail?: string;
+  isAdmin: boolean;
+  knownSlotsToCheck?: { coachEmail: string; sessionSlot: SessionSlot; programLevel: ProgramLevel }[];
+}): Promise<{ synced: number; removed: number; locked: number }> {
+  const cleanDate = clampStr(options.sessionDate, 20);
+  const dayName = clampStr(getDayNameID(cleanDate), 30);
+  const monthKey = cleanDate.slice(0, 7);
+  const filterEmail = options.filterCoachEmail ? options.filterCoachEmail.trim().toLowerCase() : '';
+
+  const accountMap = new Map<string, { name: string; honorRates?: Partial<Record<ProgramLevel, number>> }>();
+  for (const acc of options.coachAccounts) {
+    accountMap.set(acc.email.trim().toLowerCase(), {
+      name: acc.name,
+      honorRates: acc.honorRates,
+    });
+  }
+  if (options.fallbackCoachAccount?.email) {
+    const k = options.fallbackCoachAccount.email.trim().toLowerCase();
+    if (!accountMap.has(k)) {
+      accountMap.set(k, {
+        name: options.fallbackCoachAccount.name,
+        honorRates: options.fallbackCoachAccount.honorRates,
+      });
+    }
+  }
+
+  const attSnap = await getDocs(
+    query(collection(db, 'attendance'), where('sessionDate', '==', cleanDate), limit(300))
+  );
+  const rows = attSnap.docs
+    .map((d) => ({ id: d.id, ...(d.data() as Omit<Attendance, 'id'>) }))
+    .filter((a) => {
+      const email = (a.coachEmail || '').trim().toLowerCase();
+      if (!email) return false;
+      if (filterEmail && email !== filterEmail) return false;
+      return true;
+    });
+
+  interface GroupBucket {
+    docId: string;
+    coachEmail: string;
+    coachName: string;
+    sessionSlot: SessionSlot;
+    levels: Set<ProgramLevel>;
+    scheme: HonorScheme;
+    primaryLevel: ProgramLevel;
+    presentCount: number;
+  }
+
+  const groups = new Map<string, GroupBucket>();
+  for (const row of rows) {
+    const email = (row.coachEmail || '').trim().toLowerCase();
+    const slot: SessionSlot = row.sessionSlot || 'Sore';
+    const docId = makeHonorDocId(email, cleanDate, row.programLevel, slot);
+    const scheme = getHonorSchemeForLevel(row.programLevel);
+    const acc = accountMap.get(email);
+    const bucket = groups.get(docId) || {
+      docId,
+      coachEmail: email,
+      coachName: clampStr(acc?.name || row.coachName || 'Pelatih', 100),
+      sessionSlot: slot,
+      levels: new Set<ProgramLevel>(),
+      scheme,
+      primaryLevel: row.programLevel,
+      presentCount: 0,
+    };
+    if (row.status === 'Hadir') {
+      bucket.presentCount += 1;
+      bucket.levels.add(row.programLevel);
+    }
+    if (
+      FLAT_COMBINED_ATHLETE_LEVELS.includes(row.programLevel) &&
+      bucket.levels.has('Atlet')
+    ) {
+      bucket.primaryLevel = 'Atlet';
+    }
+    groups.set(docId, bucket);
+  }
+
+  let synced = 0;
+  let removed = 0;
+  let locked = 0;
+  const activeDocIds = new Set<string>();
+
+  for (const bucket of groups.values()) {
+    const ref = doc(db, 'coach_honors', bucket.docId);
+    let existingSnap;
+    try {
+      existingSnap = await getDoc(ref);
+    } catch {
+      existingSnap = null;
+    }
+
+    const exists = Boolean(existingSnap?.exists());
+    const existingData = exists ? (existingSnap!.data() as Omit<CoachHonor, 'id'>) : null;
+    if (existingData?.status === 'Sudah Dibayar') {
+      activeDocIds.add(bucket.docId);
+      locked += 1;
+      continue;
+    }
+
+    // Keep existing programLevel on unpaid update so coach rule matches existing().programLevel
+    const effectiveLevel: ProgramLevel =
+      exists && existingData ? existingData.programLevel : bucket.primaryLevel;
+    const acc = accountMap.get(bucket.coachEmail);
+    const configuredRate = acc?.honorRates?.[effectiveLevel];
+    const rate = Math.max(
+      0,
+      Math.min(10000000, Number(configuredRate ?? DEFAULT_HONOR_RATES[effectiveLevel] ?? 0))
+    );
+
+    const hasCombinedBoth =
+      bucket.levels.has('Atlet') && bucket.levels.has('Pra-Atlet');
+    const classLabel =
+      bucket.scheme === 'flat_sesi' && FLAT_COMBINED_ATHLETE_LEVELS.includes(effectiveLevel)
+        ? hasCombinedBoth
+          ? 'Atlet & Pra-Atlet'
+          : bucket.levels.has('Atlet')
+            ? 'Atlet'
+            : bucket.levels.has('Pra-Atlet')
+              ? 'Pra-Atlet'
+              : effectiveLevel
+        : effectiveLevel;
+
+    const totalHonor =
+      bucket.presentCount === 0
+        ? 0
+        : bucket.scheme === 'per_atlet'
+          ? bucket.presentCount * rate
+          : rate;
+
+    if (bucket.presentCount === 0 || (bucket.scheme === 'flat_sesi' && totalHonor === 0 && !exists)) {
+      if (exists) {
+        if (options.isAdmin) {
+          await deleteDoc(ref);
+          removed += 1;
+        } else {
+          await updateDoc(ref, {
+            coachName: bucket.coachName,
+            sessionSlot: bucket.sessionSlot,
+            classLabel,
+            scheme: bucket.scheme,
+            presentCount: 0,
+            rate,
+            totalHonor: 0,
+            updatedAt: serverTimestamp(),
+          });
+          removed += 1;
+        }
+      }
+      continue;
+    }
+
+    activeDocIds.add(bucket.docId);
+    if (!exists) {
+      await setDoc(ref, {
+        coachEmail: bucket.coachEmail,
+        coachName: bucket.coachName,
+        sessionDate: cleanDate,
+        sessionSlot: bucket.sessionSlot,
+        dayName,
+        monthKey,
+        programLevel: effectiveLevel,
+        classLabel,
+        scheme: bucket.scheme,
+        presentCount: bucket.presentCount,
+        rate,
+        totalHonor,
+        status: 'Belum Dibayar',
+        paidDate: '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(ref, {
+        coachName: bucket.coachName,
+        sessionSlot: bucket.sessionSlot,
+        classLabel,
+        scheme: bucket.scheme,
+        presentCount: bucket.presentCount,
+        rate,
+        totalHonor,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    synced += 1;
+  }
+
+  // Admin: clean up any orphaned unpaid honor docs on this date
+  if (options.isAdmin) {
+    try {
+      const hSnap = await getDocs(
+        query(collection(db, 'coach_honors'), where('sessionDate', '==', cleanDate), limit(100))
+      );
+      for (const hDoc of hSnap.docs) {
+        if (activeDocIds.has(hDoc.id)) continue;
+        const data = hDoc.data() as Omit<CoachHonor, 'id'>;
+        if (filterEmail && data.coachEmail.toLowerCase() !== filterEmail) continue;
+        if (data.status === 'Sudah Dibayar') {
+          locked += 1;
+          continue;
+        }
+        await deleteDoc(doc(db, 'coach_honors', hDoc.id));
+        removed += 1;
+      }
+    } catch {
+      // Non-fatal cleanup
+    }
+  } else if (options.knownSlotsToCheck && filterEmail) {
+    // Coach: zero out known unpaid honor docs if all athletes in that slot were changed away/not-present
+    for (const item of options.knownSlotsToCheck) {
+      const docId = makeHonorDocId(item.coachEmail, cleanDate, item.programLevel, item.sessionSlot);
+      if (activeDocIds.has(docId)) continue;
+      if (item.coachEmail.trim().toLowerCase() !== filterEmail) continue;
+      try {
+        const ref = doc(db, 'coach_honors', docId);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) continue;
+        const data = snap.data() as Omit<CoachHonor, 'id'>;
+        if (data.status === 'Sudah Dibayar') continue;
+        const acc = accountMap.get(filterEmail);
+        const rate = Math.max(
+          0,
+          Number(acc?.honorRates?.[data.programLevel] ?? DEFAULT_HONOR_RATES[data.programLevel] ?? 0)
+        );
+        await updateDoc(ref, {
+          coachName: clampStr(acc?.name || data.coachName, 100),
+          sessionSlot: item.sessionSlot,
+          classLabel: data.classLabel || data.programLevel,
+          scheme: data.scheme || getHonorSchemeForLevel(data.programLevel),
+          presentCount: 0,
+          rate,
+          totalHonor: 0,
+          updatedAt: serverTimestamp(),
+        });
+        removed += 1;
+      } catch {
+        // Ignore missing/unauthorized
+      }
+    }
+  }
+
+  return { synced, removed, locked };
+}
+
+export async function syncCoachHonorsForMonth(options: {
+  monthKey: string;
+  coachAccounts: CoachAccount[];
+  attendance: Attendance[];
+}): Promise<{ datesProcessed: number; synced: number; removed: number; locked: number }> {
+  const uniqueDates = Array.from(
+    new Set(
+      options.attendance
+        .filter((a) => a.sessionDate.startsWith(options.monthKey) && Boolean((a.coachEmail || '').trim()))
+        .map((a) => a.sessionDate)
+    )
+  ).sort();
+
+  let synced = 0;
+  let removed = 0;
+  let locked = 0;
+  for (const d of uniqueDates) {
+    const res = await syncCoachHonorsForDate({
+      sessionDate: d,
+      coachAccounts: options.coachAccounts,
+      isAdmin: true,
+    });
+    synced += res.synced;
+    removed += res.removed;
+    locked += res.locked;
+  }
+  return { datesProcessed: uniqueDates.length, synced, removed, locked };
+}
+
+export async function saveDailyBatchAttendanceAndHonor(input: {
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  programLevel: ProgramLevel;
+  entries: {
+    member: Member;
+    status: Attendance['status'];
+    coachEmail: string;
+    coachName: string;
+    notes: string;
+  }[];
+  coachAccounts: CoachAccount[];
+  fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
+  isAdmin: boolean;
+  filterCoachEmail?: string;
+}): Promise<{ savedCount: number; presentCount: number; syncedHonors: number; lockedHonors: number }> {
+  const cleanDate = clampStr(input.sessionDate, 20);
+  const slot: SessionSlot = input.sessionSlot || 'Sore';
+  const presentCount = input.entries.filter((e) => e.status === 'Hadir').length;
+
+  const batch = writeBatch(db);
+  for (const entry of input.entries) {
+    const slotSuffix = slot.toLowerCase();
+    const attId = `att_${entry.member.id}_${cleanDate.replace(/[^0-9]/g, '')}_${slotSuffix}`.slice(0, 120);
+    const attRef = doc(db, 'attendance', attId);
+    let wasPresent = false;
+    let existed = false;
+    try {
+      const existingSnap = await getDoc(attRef);
+      if (existingSnap.exists()) {
+        existed = true;
+        wasPresent = existingSnap.data().status === 'Hadir';
+      }
+    } catch {
+      existed = false;
+    }
+
+    const isPresent = entry.status === 'Hadir';
+    const delta =
+      entry.member.sessionQuota > 0
+        ? (isPresent ? 1 : 0) - (wasPresent ? 1 : 0)
+        : 0;
+    const nextUsed = Math.max(0, Math.min(1000, entry.member.sessionUsed + delta));
+    const sessionNum = entry.member.sessionQuota > 0 ? nextUsed : 0;
+    const cleanCoachEmail = clampStr((entry.coachEmail || '').toLowerCase(), 160);
+    const cleanCoachName = clampStr(entry.coachName || 'Pelatih', 80);
+
+    if (existed) {
+      batch.update(attRef, {
+        memberCode: sanitizeMemberCode(entry.member.memberCode),
+        memberName: clampStr(entry.member.fullName, 100),
+        programLevel: entry.member.programLevel,
+        sessionNumber: sessionNum,
+        totalSessions: entry.member.sessionQuota,
+        sessionDate: cleanDate,
+        sessionSlot: slot,
+        status: entry.status,
+        materialCovered: 'Absensi Harian',
+        coachName: cleanCoachName,
+        coachEmail: cleanCoachEmail,
+        notes: clampStr(entry.notes || '', 250),
+        visibility: 'public',
+      });
+    } else {
+      batch.set(attRef, {
+        memberId: entry.member.id,
+        memberCode: sanitizeMemberCode(entry.member.memberCode),
+        memberName: clampStr(entry.member.fullName, 100),
+        programLevel: entry.member.programLevel,
+        sessionNumber: sessionNum,
+        totalSessions: entry.member.sessionQuota,
+        sessionDate: cleanDate,
+        sessionSlot: slot,
+        status: entry.status,
+        materialCovered: 'Absensi Harian',
+        coachName: cleanCoachName,
+        coachEmail: cleanCoachEmail,
+        notes: clampStr(entry.notes || '', 250),
+        visibility: 'public',
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (delta !== 0) {
+      batch.update(doc(db, 'members', entry.member.id), {
+        sessionUsed: nextUsed,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `daily_attendance_${cleanDate}_${slot}`);
+  }
+
+  const syncRes = await syncCoachHonorsForDate({
+    sessionDate: cleanDate,
+    coachAccounts: input.coachAccounts,
+    fallbackCoachAccount: input.fallbackCoachAccount,
+    filterCoachEmail: input.filterCoachEmail,
+    isAdmin: input.isAdmin,
+    knownSlotsToCheck: input.filterCoachEmail
+      ? [{ coachEmail: input.filterCoachEmail, sessionSlot: slot, programLevel: input.programLevel }]
+      : undefined,
+  });
+
+  return {
+    savedCount: input.entries.length,
+    presentCount,
+    syncedHonors: syncRes.synced,
+    lockedHonors: syncRes.locked,
+  };
+}
+
+export async function markCoachHonorPaid(honorId: string): Promise<void> {
+  const paidDate = new Date().toISOString().slice(0, 10);
+  try {
+    await updateDoc(doc(db, 'coach_honors', honorId), {
+      status: 'Sudah Dibayar',
+      paidDate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `coach_honors/${honorId}`);
+  }
+}
+
+export async function markCoachHonorsBatchPaid(honorIds: string[]): Promise<void> {
+  if (honorIds.length === 0) return;
+  const paidDate = new Date().toISOString().slice(0, 10);
+  const batch = writeBatch(db);
+  for (const id of honorIds) {
+    batch.update(doc(db, 'coach_honors', id), {
+      status: 'Sudah Dibayar',
+      paidDate,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'coach_honors_batch_paid');
+  }
+}
+
+export async function deleteCoachHonor(honorId: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'coach_honors', honorId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `coach_honors/${honorId}`);
+  }
+}
+

@@ -36,8 +36,9 @@
         "nickname": { "type": "string", "minLength": 1, "maxLength": 40 },
         "birthYear": { "type": "number" },
         "birthDate": { "type": "string", "maxLength": 20 },
+        "firstPaymentDate": { "type": "string", "maxLength": 20 },
         "gender": { "type": "string", "enum": ["Putra", "Putri"] },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "groupName": { "type": "string", "minLength": 1, "maxLength": 60 },
         "coachName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "joinDate": { "type": "string", "maxLength": 20 },
@@ -91,7 +92,7 @@
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
         "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "stroke": { "type": "string", "enum": ["Bebas", "Punggung", "Dada", "Kupu-Kupu", "Ganti Perorangan"] },
         "distance": { "type": "number" },
         "eventName": { "type": "string", "minLength": 3, "maxLength": 80 },
@@ -132,13 +133,15 @@
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
         "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "sessionNumber": { "type": "number" },
         "totalSessions": { "type": "number" },
         "sessionDate": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["Hadir", "Izin", "Sakit", "Alfa"] },
         "materialCovered": { "type": "string", "maxLength": 160 },
         "coachName": { "type": "string", "maxLength": 80 },
+        "coachEmail": { "type": "string", "maxLength": 160 },
+        "sessionSlot": { "type": "string", "enum": ["Pagi", "Siang", "Sore", "Malam"] },
         "notes": { "type": "string", "maxLength": 250 },
         "visibility": { "type": "string", "enum": ["public"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -167,7 +170,7 @@
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
         "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "period": { "type": "string", "maxLength": 60 },
         "techniqueScore": { "type": "number" },
         "enduranceScore": { "type": "number" },
@@ -209,7 +212,7 @@
         "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
         "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "parentUserId": { "type": "string", "maxLength": 128 },
         "parentEmail": { "type": "string", "maxLength": 160 },
         "title": { "type": "string", "minLength": 3, "maxLength": 120 },
@@ -217,7 +220,7 @@
         "period": { "type": "string", "maxLength": 40 },
         "amount": { "type": "number" },
         "dueDate": { "type": "string", "maxLength": 20 },
-        "status": { "type": "string", "enum": ["Belum Bayar", "Menunggu Verifikasi", "Lunas"] },
+        "status": { "type": "string", "enum": ["Belum Bayar", "Menunggu Verifikasi", "Lunas", "Terlambat"] },
         "paymentMethod": { "type": "string", "maxLength": 60 },
         "paidDate": { "type": "string", "maxLength": 20 },
         "notes": { "type": "string", "maxLength": 300 },
@@ -251,7 +254,7 @@
       "type": "object",
       "properties": {
         "title": { "type": "string", "minLength": 2, "maxLength": 100 },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet", "Semua Level"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet", "Semua Level"] },
         "dayOfWeek": { "type": "string", "maxLength": 40 },
         "startTime": { "type": "string", "maxLength": 10 },
         "endTime": { "type": "string", "maxLength": 10 },
@@ -293,7 +296,7 @@
         "content": { "type": "string", "minLength": 5, "maxLength": 1500 },
         "authorName": { "type": "string", "maxLength": 80 },
         "isPinned": { "type": "boolean" },
-        "targetLevel": { "type": "string", "enum": ["Semua Level", "Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "targetLevel": { "type": "string", "enum": ["Semua Level", "Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "publishedDate": { "type": "string", "maxLength": 20 },
         "visibility": { "type": "string", "enum": ["public"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -311,10 +314,42 @@
         "specialization": { "type": "string", "maxLength": 120 },
         "experienceYears": { "type": "number" },
         "bio": { "type": "string", "maxLength": 300 },
+        "photoUrl": { "type": "string", "maxLength": 500 },
+        "assignedLevels": { "type": "array", "description": "Classes managed by this coach." },
         "visibility": { "type": "string", "enum": ["public"] },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "role", "license", "specialization", "experienceYears", "bio", "visibility", "updatedAt"]
+    },
+    "FeePackage": {
+      "title": "FeePackage",
+      "description": "Public training fee packages displayed on the home page.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "sessionInfo": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "price": { "type": "number" },
+        "programLevel": { "type": "string", "enum": ["Semua Level", "Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "description": { "type": "string", "maxLength": 300 },
+        "sortOrder": { "type": "number" },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "sessionInfo", "price", "visibility", "updatedAt"]
+    },
+    "GalleryVideo": {
+      "title": "GalleryVideo",
+      "description": "YouTube, Instagram, and TikTok video embeds displayed in the achievement gallery.",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "url": { "type": "string", "minLength": 8, "maxLength": 500 },
+        "platform": { "type": "string", "enum": ["youtube", "instagram", "tiktok"] },
+        "embedUrl": { "type": "string", "minLength": 8, "maxLength": 500 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "url", "platform", "embedUrl", "visibility", "createdAt"]
     },
     "Registration": {
       "title": "Registration",
@@ -326,9 +361,10 @@
         "applicantName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "swimmerName": { "type": "string", "minLength": 2, "maxLength": 100 },
         "memberCode": { "type": "string", "maxLength": 32 },
-        "programLevel": { "type": "string", "enum": ["Pemula", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "eventTitle": { "type": "string", "maxLength": 120 },
         "birthDate": { "type": "string", "maxLength": 20 },
+        "address": { "type": "string", "maxLength": 250 },
         "phone": { "type": "string", "maxLength": 30 },
         "email": { "type": "string", "maxLength": 160 },
         "notes": { "type": "string", "maxLength": 500 },
@@ -359,6 +395,8 @@
       "properties": {
         "clubName": { "type": "string", "maxLength": 100 },
         "poolAddress": { "type": "string", "maxLength": 200 },
+        "googleMapsUrl": { "type": "string", "maxLength": 500 },
+        "whatsappNumber": { "type": "string", "maxLength": 30 },
         "bankInfo": { "type": "string", "maxLength": 160 },
         "adminContact": { "type": "string", "maxLength": 100 },
         "seeded": { "type": "boolean" },
@@ -368,15 +406,100 @@
     },
     "CoachAccount": {
       "title": "CoachAccount",
-      "description": "Registered Google email allowlist for coach-only access.",
+      "description": "Registered Google email allowlist for coach-only access, assigned classes, and honor rates.",
       "type": "object",
       "properties": {
         "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 160 },
         "name": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "assignedLevels": { "type": "array", "description": "Assigned program levels managed by this coach." },
+        "honorRates": { "type": "object", "description": "Per-session honor rate (IDR) keyed by programLevel." },
         "addedBy": { "type": "string", "minLength": 1, "maxLength": 160 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["email", "name", "addedBy", "createdAt"]
+    },
+    "ReportCard": {
+      "title": "ReportCard",
+      "description": "3-month swimmer progress report card with star ratings and optional 50m PB comparison.",
+      "type": "object",
+      "properties": {
+        "memberId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "memberCode": { "type": "string", "minLength": 3, "maxLength": 32 },
+        "memberName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "period": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "periodStart": { "type": "string", "maxLength": 20 },
+        "periodEnd": { "type": "string", "maxLength": 20 },
+        "attendancePresent": { "type": "number" },
+        "attendanceTotal": { "type": "number" },
+        "ratings": { "type": "object", "description": "1-5 star ratings across 8 aspects." },
+        "pb50m": { "type": "object", "description": "Optional previous/current 50m PB times for 4 strokes." },
+        "coachNotes": { "type": "string", "maxLength": 600 },
+        "nextTargets": { "type": "string", "maxLength": 600 },
+        "coachName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "evaluatedDate": { "type": "string", "maxLength": 20 },
+        "visibility": { "type": "string", "enum": ["public"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "memberId",
+        "memberCode",
+        "memberName",
+        "programLevel",
+        "period",
+        "periodStart",
+        "periodEnd",
+        "attendancePresent",
+        "attendanceTotal",
+        "ratings",
+        "pb50m",
+        "coachNotes",
+        "nextTargets",
+        "coachName",
+        "evaluatedDate",
+        "visibility",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CoachHonor": {
+      "title": "CoachHonor",
+      "description": "Automatic per-session coach honor record generated when attendance is saved.",
+      "type": "object",
+      "properties": {
+        "coachEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 160 },
+        "coachName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "sessionDate": { "type": "string", "maxLength": 20 },
+        "sessionSlot": { "type": "string", "enum": ["Pagi", "Siang", "Sore", "Malam"] },
+        "dayName": { "type": "string", "maxLength": 30 },
+        "monthKey": { "type": "string", "maxLength": 10 },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "classLabel": { "type": "string", "maxLength": 60 },
+        "scheme": { "type": "string", "enum": ["per_atlet", "flat_sesi"] },
+        "presentCount": { "type": "number" },
+        "rate": { "type": "number" },
+        "totalHonor": { "type": "number" },
+        "status": { "type": "string", "enum": ["Belum Dibayar", "Sudah Dibayar"] },
+        "paidDate": { "type": "string", "maxLength": 20 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "coachEmail",
+        "coachName",
+        "sessionDate",
+        "dayName",
+        "monthKey",
+        "programLevel",
+        "presentCount",
+        "rate",
+        "totalHonor",
+        "status",
+        "paidDate",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -439,6 +562,22 @@
     "/club_meta/{docId}": {
       "schema": { "$ref": "#/entities/ClubMeta" },
       "description": "Club public metadata and initialization sentinel."
+    },
+    "/report_cards/{reportCardId}": {
+      "schema": { "$ref": "#/entities/ReportCard" },
+      "description": "3-month swimmer progress report cards."
+    },
+    "/coach_honors/{honorId}": {
+      "schema": { "$ref": "#/entities/CoachHonor" },
+      "description": "Automatic coach honor logs per teaching session."
+    },
+    "/fee_packages/{packageId}": {
+      "schema": { "$ref": "#/entities/FeePackage" },
+      "description": "Public training fee packages."
+    },
+    "/gallery_videos/{videoId}": {
+      "schema": { "$ref": "#/entities/GalleryVideo" },
+      "description": "Public YouTube/Instagram video embeds in gallery."
     }
   }
 }

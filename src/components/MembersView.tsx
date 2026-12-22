@@ -1,7 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  Download,
   Lock,
+  MessageCircle,
   Pencil,
   Plus,
   Search,
@@ -12,6 +14,8 @@ import {
   formatDateID,
   getAgeGroup,
   getNextLevel,
+  isMonthlySppLevel,
+  isPackageLevel,
   PROGRAM_LEVELS,
   type Coach,
   type Member,
@@ -26,6 +30,7 @@ import {
   saveMember,
   saveMemberPrivateContact,
 } from '../services/clubService';
+import { exportMembersCsv } from '../utils/exportCsv';
 import {
   EmptyState,
   FieldLabel,
@@ -36,6 +41,7 @@ import {
   secondaryBtnClass,
   statusTextColor,
 } from './UI';
+import { WhatsAppReminderModal } from './WhatsAppReminderModal';
 
 interface MembersViewProps {
   members: Member[];
@@ -66,10 +72,14 @@ export function MembersView({
   const [groupName, setGroupName] = useState('Pemula Dasar Pagi');
   const [coachName, setCoachName] = useState(coaches[0]?.name || 'Coach Rina Sari');
   const [joinDate, setJoinDate] = useState(new Date().toISOString().slice(0, 10));
+  const [firstPaymentDate, setFirstPaymentDate] = useState('');
   const [status, setStatus] = useState<MemberStatus>('Aktif');
   const [sessionQuota, setSessionQuota] = useState(8);
   const [sessionUsed, setSessionUsed] = useState(0);
   const [saving, setSaving] = useState(false);
+
+  // WhatsApp Reminder Modal
+  const [reminderMember, setReminderMember] = useState<Member | null>(null);
 
   // Private Contact Modal (PII Isolated)
   const [contactMember, setContactMember] = useState<Member | null>(null);
@@ -111,6 +121,7 @@ export function MembersView({
     setGroupName('Pemula Dasar');
     setCoachName(coaches[0]?.name || 'Coach Rina Sari');
     setJoinDate(new Date().toISOString().slice(0, 10));
+    setFirstPaymentDate('');
     setStatus('Aktif');
     setSessionQuota(8);
     setSessionUsed(0);
@@ -128,6 +139,7 @@ export function MembersView({
     setGroupName(m.groupName);
     setCoachName(m.coachName);
     setJoinDate(m.joinDate);
+    setFirstPaymentDate(m.firstPaymentDate || '');
     setStatus(m.status);
     setSessionQuota(m.sessionQuota);
     setSessionUsed(m.sessionUsed);
@@ -171,6 +183,7 @@ export function MembersView({
           groupName,
           coachName,
           joinDate,
+          firstPaymentDate,
           status,
           sessionQuota,
           sessionUsed,
@@ -235,10 +248,21 @@ export function MembersView({
           </p>
         </div>
         {!readOnly && (
-          <button type="button" onClick={openAdd} className={primaryBtnClass}>
-            <Plus className="w-4 h-4" />
-            Tambah Anggota
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => exportMembersCsv(filtered)}
+              disabled={filtered.length === 0}
+              className={secondaryBtnClass}
+            >
+              <Download className="w-4 h-4" />
+              Export Excel/CSV
+            </button>
+            <button type="button" onClick={openAdd} className={primaryBtnClass}>
+              <Plus className="w-4 h-4" />
+              Tambah Anggota
+            </button>
+          </div>
         )}
       </div>
 
@@ -352,9 +376,22 @@ export function MembersView({
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                         {m.sessionQuota > 0 ? (
-                          <span className={rem <= 2 ? 'text-rose-700 font-bold' : 'text-slate-700'}>
+                          <span className={rem <= 1 ? 'text-rose-700 font-bold' : rem <= 2 ? 'text-amber-700 font-semibold' : 'text-slate-700'}>
                             {m.sessionUsed}/{m.sessionQuota} (sisa {rem})
                           </span>
+                        ) : isMonthlySppLevel(m.programLevel) ? (
+                          <div className="space-y-0.5">
+                            <span className="text-sky-700 font-semibold block">SPP Rp250.000</span>
+                            {m.firstPaymentDate ? (
+                              <span className="text-[11px] text-slate-500 block">
+                                Rutin tgl {m.firstPaymentDate.slice(8, 10)}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-amber-700 font-sans font-medium block">
+                                Tgl bayar SPP belum diisi
+                              </span>
+                            )}
+                          </div>
                         ) : (
                           <span className="text-slate-400">SPP Bulanan</span>
                         )}
@@ -365,6 +402,17 @@ export function MembersView({
                       {!readOnly && (
                         <td className="px-4 py-3">
                           <div className="flex items-center justify-end gap-1">
+                            {m.sessionQuota > 0 && rem <= 1 && (
+                              <button
+                                type="button"
+                                onClick={() => setReminderMember(m)}
+                                title="Kirim Pengingat WA"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md transition-colors cursor-pointer whitespace-nowrap"
+                              >
+                                <MessageCircle className="w-3.5 h-3.5" />
+                                WA
+                              </button>
+                            )}
                             {nextLvl && (
                               <button
                                 type="button"
@@ -513,7 +561,7 @@ export function MembersView({
                   const lvl = e.target.value as ProgramLevel;
                   setProgramLevel(lvl);
                   if (!editing) {
-                    setSessionQuota(lvl === 'Pemula' ? 8 : lvl === 'Lanjutan' ? 12 : 0);
+                    setSessionQuota(isPackageLevel(lvl) ? 8 : 0);
                   }
                 }}
                 className={inputClass}
@@ -575,6 +623,21 @@ export function MembersView({
               />
             </div>
           </div>
+
+          {isMonthlySppLevel(programLevel) && (
+            <div className="p-3.5 bg-sky-50/70 border border-sky-200 rounded-lg space-y-1.5">
+              <FieldLabel>Tanggal Pembayaran Pertama (SPP Bulanan Rp250.000)</FieldLabel>
+              <input
+                type="date"
+                value={firstPaymentDate}
+                onChange={(e) => setFirstPaymentDate(e.target.value)}
+                className={inputClass}
+              />
+              <p className="text-[11px] text-sky-800">
+                Tagihan SPP Rp250.000 terbit otomatis H-3 sebelum tanggal rutin setiap bulan dengan masa toleransi 5 hari.
+              </p>
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass}>
@@ -668,6 +731,11 @@ export function MembersView({
           </div>
         </form>
       </Modal>
+
+      <WhatsAppReminderModal
+        member={reminderMember}
+        onClose={() => setReminderMember(null)}
+      />
     </div>
   );
 }

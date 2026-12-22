@@ -4,6 +4,10 @@ import {
   Calendar,
   ChevronRight,
   Clock,
+  CreditCard,
+  ExternalLink,
+  MapPin,
+  Megaphone,
   Printer,
   Search,
   Send,
@@ -27,17 +31,23 @@ import {
   formatMsToSwimTime,
   formatRupiah,
   getAgeGroup,
+  getGraceEndDate,
+  isSafeHttpUrl,
+  PRESTASI_IMAGES,
   PROGRAM_LEVELS,
   type Announcement,
   type Attendance,
   type ClubMeta,
   type Coach,
   type Evaluation,
+  type FeePackage,
+  type GalleryVideo,
   type Invoice,
   type Member,
   type PbRecord,
   type ProgramLevel,
   type RegistrationType,
+  type ReportCard,
   type Schedule,
   type SwimEvent,
 } from '../types/club';
@@ -56,16 +66,21 @@ import {
   secondaryBtnClass,
   statusTextColor,
 } from './UI';
+import { ParentSppView } from './ParentSppView';
+import { ReportCardSheet } from './ReportCardSheet';
 
 interface ParentPortalProps {
   members: Member[];
   pbRecords: PbRecord[];
   attendance: Attendance[];
   evaluations: Evaluation[];
+  reportCards: ReportCard[];
   schedules: Schedule[];
   events: SwimEvent[];
   announcements: Announcement[];
   coaches: Coach[];
+  feePackages?: FeePackage[];
+  galleryVideos?: GalleryVideo[];
   invoices: Invoice[];
   clubMeta: ClubMeta | null;
   currentUser: {
@@ -83,10 +98,13 @@ export function ParentPortalView({
   pbRecords,
   attendance,
   evaluations,
+  reportCards,
   schedules,
   events,
   announcements,
   coaches,
+  feePackages = [],
+  galleryVideos = [],
   invoices,
   clubMeta,
   currentUser,
@@ -96,7 +114,7 @@ export function ParentPortalView({
   const [searchQuery, setSearchQuery] = useState('');
   const [levelFilter, setLevelFilter] = useState<'Semua' | ProgramLevel>('Semua');
   const [selectedMemberId, setSelectedMemberId] = useState<string>(members[0]?.id || '');
-  const [activeTab, setActiveTab] = useState<'ringkasan' | 'pb' | 'pertemuan' | 'evaluasi' | 'tagihan'>('ringkasan');
+  const [activeTab, setActiveTab] = useState<'ringkasan' | 'pb' | 'pertemuan' | 'rapot' | 'evaluasi' | 'tagihan'>('ringkasan');
   const [selectedPbEvent, setSelectedPbEvent] = useState<string>('ALL');
 
   // Online Registration Modal
@@ -108,6 +126,7 @@ export function ParentPortalView({
   const [regLevel, setRegLevel] = useState<ProgramLevel>('Pemula');
   const [regEvent, setRegEvent] = useState('');
   const [regBirthDate, setRegBirthDate] = useState('');
+  const [regAddress, setRegAddress] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regNotes, setRegNotes] = useState('');
   const [regBusy, setRegBusy] = useState(false);
@@ -190,6 +209,11 @@ export function ParentPortalView({
     return evaluations.filter((e) => e.memberId === activeMember.id);
   }, [evaluations, activeMember]);
 
+  const memberReportCards = useMemo(() => {
+    if (!activeMember) return [];
+    return reportCards.filter((r) => r.memberId === activeMember.id);
+  }, [reportCards, activeMember]);
+
   const memberSchedules = useMemo(() => {
     if (!activeMember) return schedules;
     return schedules.filter(
@@ -211,6 +235,26 @@ export function ParentPortalView({
       .slice(0, 4);
   }, [announcements, activeMember]);
 
+  const schedulesByClass = useMemo(() => {
+    const map = new Map<string, Schedule[]>();
+    for (const s of schedules) {
+      const list = map.get(s.programLevel) || [];
+      list.push(s);
+      map.set(s.programLevel, list);
+    }
+    return Array.from(map.entries());
+  }, [schedules]);
+
+  const mapsHref = useMemo(() => {
+    if (clubMeta?.googleMapsUrl && isSafeHttpUrl(clubMeta.googleMapsUrl)) {
+      return clubMeta.googleMapsUrl.trim();
+    }
+    if (clubMeta?.poolAddress?.trim()) {
+      return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(clubMeta.poolAddress.trim())}`;
+    }
+    return '';
+  }, [clubMeta]);
+
   const openRegistration = (type: RegistrationType, eventTitle = '') => {
     if (!currentUser) {
       onRequestSignIn();
@@ -223,6 +267,7 @@ export function ParentPortalView({
     setRegLevel(activeMember?.programLevel || 'Pemula');
     setRegEvent(eventTitle);
     setRegBirthDate('');
+    setRegAddress('');
     setRegNotes('');
     setRegFeedback(null);
     setRegSubmittedSuccess(false);
@@ -233,12 +278,22 @@ export function ParentPortalView({
     e.preventDefault();
     if (!currentUser) return;
     if (!regApplicant.trim() || !regSwimmer.trim()) {
-      setRegFeedback('Mohon lengkapi nama orang tua dan nama perenang.');
+      setRegFeedback('Mohon lengkapi nama orang tua dan nama anak.');
       return;
     }
-    if (regType === 'Anggota Baru' && !regBirthDate) {
-      setRegFeedback('Mohon pilih Tanggal Lahir Perenang.');
-      return;
+    if (regType === 'Anggota Baru') {
+      if (!regBirthDate) {
+        setRegFeedback('Mohon pilih tanggal lahir anak.');
+        return;
+      }
+      if (!regPhone.trim()) {
+        setRegFeedback('Mohon isi nomor WhatsApp.');
+        return;
+      }
+      if (!regAddress.trim()) {
+        setRegFeedback('Mohon isi alamat singkat.');
+        return;
+      }
     }
     setRegBusy(true);
     setRegFeedback(null);
@@ -250,16 +305,18 @@ export function ParentPortalView({
         swimmerName: regSwimmer,
         memberCode: regType === 'Anggota Baru' ? '' : regCode,
         programLevel: regLevel,
-        eventTitle: regEvent,
+        eventTitle: regType === 'Anggota Baru' ? '' : regEvent,
         birthDate: regType === 'Anggota Baru' ? regBirthDate : '',
+        address: regType === 'Anggota Baru' ? regAddress : '',
         phone: regPhone,
         email: currentUser.email || '',
-        notes: regNotes,
+        notes: regType === 'Anggota Baru' ? '' : regNotes,
       });
       setRegFeedback('Pendaftaran berhasil terkirim. Menunggu persetujuan admin Bina Aquatik SC.');
       setRegSubmittedSuccess(true);
       setRegSwimmer('');
       setRegBirthDate('');
+      setRegAddress('');
       setRegNotes('');
       await onRefreshData();
     } catch (err) {
@@ -319,6 +376,18 @@ export function ParentPortalView({
             <button
               type="button"
               onClick={() => {
+                setActiveTab('tagihan');
+                const el = document.getElementById('cek-data-anak');
+                el?.scrollIntoView({ behavior: 'smooth' });
+              }}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold text-sky-800 bg-sky-50 border border-sky-200 rounded-lg hover:bg-sky-100 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <CreditCard className="w-4 h-4" />
+              Cek SPP
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 const el = document.getElementById('cek-data-anak');
                 el?.scrollIntoView({ behavior: 'smooth' });
               }}
@@ -343,6 +412,110 @@ export function ParentPortalView({
             </div>
           </div>
         </div>
+      </section>
+
+      {/* Pengumuman Penting di Beranda */}
+      {announcements.length > 0 && (
+        <section className="no-print bg-sky-50 border border-sky-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start gap-3">
+          <div className="w-9 h-9 rounded-lg bg-sky-600 text-white flex items-center justify-center shrink-0">
+            <Megaphone className="w-4 h-4" />
+          </div>
+          <div className="flex-1 min-w-0 space-y-1">
+            <p className="text-[11px] font-semibold text-sky-700">
+              Pengumuman Klub · {announcements[0].category} · {formatDateID(announcements[0].publishedDate)}
+              {announcements[0].isPinned ? ' · Disematkan' : ''}
+            </p>
+            <h3 className="text-sm sm:text-base font-bold text-slate-900">
+              {announcements[0].title}
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-700 leading-relaxed">
+              {announcements[0].content}
+            </p>
+          </div>
+        </section>
+      )}
+
+      {/* Prestasi Kami Gallery (3 large clean photos without text captions) */}
+      <section className="no-print space-y-4">
+        <h2 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">
+          Prestasi Kami
+        </h2>
+        <div className="space-y-4">
+          <div className="w-full h-[260px] sm:h-[400px] lg:h-[460px] rounded-2xl overflow-hidden bg-sky-50 border border-slate-200">
+            <ResilientImage
+              src={PRESTASI_IMAGES.utama}
+              alt="Prestasi Bina Aquatik SC"
+              fallbackTitle="Bina Aquatik SC"
+              className="w-full h-full object-cover"
+            />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="w-full h-[220px] sm:h-[300px] lg:h-[340px] rounded-2xl overflow-hidden bg-sky-50 border border-slate-200">
+              <ResilientImage
+                src={PRESTASI_IMAGES.dua}
+                alt="Prestasi Bina Aquatik SC"
+                fallbackTitle="Bina Aquatik SC"
+                className="w-full h-full object-cover"
+              />
+            </div>
+            <div className="w-full h-[220px] sm:h-[300px] lg:h-[340px] rounded-2xl overflow-hidden bg-sky-50 border border-slate-200">
+              <ResilientImage
+                src={PRESTASI_IMAGES.tiga}
+                alt="Prestasi Bina Aquatik SC"
+                fallbackTitle="Bina Aquatik SC"
+                className="w-full h-full object-cover"
+              />
+            </div>
+          </div>
+        </div>
+
+        {/* Galeri Video (YouTube / Instagram / TikTok) */}
+        {galleryVideos.length > 0 && (
+          <div className="pt-4 space-y-3">
+            <h3 className="text-lg font-bold text-slate-900">Galeri Video</h3>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {galleryVideos.map((v) => (
+                <div key={v.id} className="bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
+                  {v.platform === 'tiktok' ? (
+                    <div className="bg-slate-950 flex items-center justify-center py-2">
+                      <div className="w-full max-w-[300px] aspect-[9/16] max-h-[520px]">
+                        <iframe
+                          src={v.embedUrl}
+                          title={v.title}
+                          className="w-full h-full border-0"
+                          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen"
+                          allowFullScreen
+                          loading="lazy"
+                        />
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="aspect-video bg-slate-900">
+                      <iframe
+                        src={v.embedUrl}
+                        title={v.title}
+                        className="w-full h-full border-0"
+                        allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                        allowFullScreen
+                      />
+                    </div>
+                  )}
+                  <div className="px-4 py-3 flex items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900 truncate">{v.title}</p>
+                    <a
+                      href={v.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline whitespace-nowrap shrink-0"
+                    >
+                      Buka <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Program Tier Overview Strip */}
@@ -564,6 +737,7 @@ export function ParentPortalView({
                       ['ringkasan', 'Ringkasan'],
                       ['pb', 'Catatan PB'],
                       ['pertemuan', 'Pertemuan & Absensi'],
+                      ['rapot', 'Rapot 3 Bulan'],
                       ['evaluasi', 'Evaluasi Pelatih'],
                       ['tagihan', 'SPP & Tagihan'],
                     ] as const).map(([key, label]) => (
@@ -842,6 +1016,21 @@ export function ParentPortalView({
                       </div>
                     )}
 
+                    {/* RAPOT PERKEMBANGAN 3 BULAN */}
+                    {activeTab === 'rapot' && (
+                      <div className="space-y-6">
+                        {memberReportCards.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-8 text-center border border-dashed border-slate-200 rounded-lg">
+                            Belum ada Rapot Perkembangan 3 Bulan dari pelatih untuk perenang ini.
+                          </p>
+                        ) : (
+                          memberReportCards.map((rc) => (
+                            <ReportCardSheet key={rc.id} report={rc} />
+                          ))
+                        )}
+                      </div>
+                    )}
+
                     {/* EVALUASI PELATIH */}
                     {activeTab === 'evaluasi' && (
                       <div className="space-y-4">
@@ -905,80 +1094,19 @@ export function ParentPortalView({
 
                     {/* TAGIHAN & SPP */}
                     {activeTab === 'tagihan' && (
-                      <div className="space-y-4">
-                        {!currentUser ? (
-                          <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center space-y-3">
-                            <p className="text-sm font-semibold text-slate-900">
-                              Login Akun Google Orang Tua untuk Melihat Tagihan SPP
-                            </p>
-                            <p className="text-xs text-slate-500 max-w-md mx-auto">
-                              Demi keamanan privasi keluarga, rincian tagihan SPP dan konfirmasi pembayaran hanya dapat dilihat oleh akun Google orang tua yang tertaut dengan data anak.
-                            </p>
-                            <button type="button" onClick={onRequestSignIn} className={primaryBtnClass}>
-                              Masuk dengan Google
-                            </button>
-                          </div>
-                        ) : memberInvoices.length === 0 ? (
-                          <div className="p-6 border border-dashed border-slate-200 rounded-lg text-center space-y-3">
-                            <p className="text-sm font-semibold text-slate-900">
-                              Belum Ada Tagihan Tertaut
-                            </p>
-                            <p className="text-xs text-slate-500 max-w-md mx-auto">
-                              Jika email Google Anda (<span className="font-mono text-slate-700">{currentUser.email}</span>) belum ditautkan ke data {activeMember.fullName}, kirim permintaan tautan akun wali.
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => openRegistration('Tautan Wali')}
-                              className={secondaryBtnClass}
-                            >
-                              Ajukan Tautan Akun Wali
-                            </button>
-                          </div>
-                        ) : (
-                          <>
-                            {clubMeta?.bankInfo && (
-                              <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700">
-                                <span className="font-semibold text-slate-900">Rekening Pembayaran Resmi: </span>
-                                {clubMeta.bankInfo}
-                              </div>
-                            )}
-                            <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg">
-                              {memberInvoices.map((inv) => (
-                                <div key={inv.id} className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                  <div>
-                                    <p className="text-xs font-mono text-slate-500 tabular-nums">
-                                      {inv.invoiceNumber} · {inv.category} · Jatuh tempo {formatDateID(inv.dueDate)}
-                                    </p>
-                                    <p className="text-sm font-bold text-slate-900 mt-0.5">{inv.title}</p>
-                                    <p className="text-xs text-slate-600 mt-0.5">
-                                      <span className="font-mono font-semibold text-slate-900 tabular-nums">
-                                        {formatRupiah(inv.amount)}
-                                      </span>
-                                      <span className="mx-1.5" aria-hidden="true">·</span>
-                                      <span className={`font-semibold ${statusTextColor(inv.status)}`}>
-                                        {inv.status}
-                                      </span>
-                                    </p>
-                                  </div>
-                                  {inv.status === 'Belum Bayar' && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setPayInvoice(inv);
-                                        setPayMethod('Transfer Bank BCA');
-                                        setPayNotes('');
-                                      }}
-                                      className={primaryBtnClass}
-                                    >
-                                      Konfirmasi Bayar
-                                    </button>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </>
-                        )}
-                      </div>
+                      <ParentSppView
+                        member={activeMember}
+                        invoices={memberInvoices}
+                        clubMeta={clubMeta}
+                        currentUser={currentUser}
+                        onRequestSignIn={onRequestSignIn}
+                        onOpenLinkRequest={() => openRegistration('Tautan Wali')}
+                        onOpenConfirmPay={(inv) => {
+                          setPayInvoice(inv);
+                          setPayMethod('Transfer Bank BCA');
+                          setPayNotes('');
+                        }}
+                      />
                     )}
                   </div>
                 </>
@@ -1077,12 +1205,81 @@ export function ParentPortalView({
         </div>
       </section>
 
-      {/* Coaching Staff Showcase */}
+      {/* Jadwal Latihan per Kelas */}
+      {schedulesByClass.length > 0 && (
+        <section className="no-print bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Jadwal Latihan per Kelas</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Hari, jam, dan lokasi latihan aktif Bina Aquatik SC.
+              </p>
+            </div>
+            <Clock className="w-5 h-5 text-slate-400" />
+          </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {schedulesByClass.map(([lvl, list]) => (
+              <div key={lvl} className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50/40">
+                <p className={`text-xs font-bold uppercase tracking-wide ${levelTextColor(lvl)}`}>
+                  Kelas {lvl}
+                </p>
+                <div className="space-y-2 divide-y divide-slate-200/70">
+                  {list.map((s) => (
+                    <div key={s.id} className="pt-2 first:pt-0 space-y-0.5">
+                      <p className="text-sm font-semibold text-slate-900">{s.dayOfWeek}</p>
+                      <p className="text-xs font-mono font-semibold text-sky-700 tabular-nums">
+                        {s.startTime}–{s.endTime} WIB
+                      </p>
+                      <p className="text-xs text-slate-600">
+                        {s.poolLocation}{s.laneInfo ? ` (${s.laneInfo})` : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Info Biaya */}
+      {feePackages.length > 0 && (
+        <section className="no-print bg-white border border-slate-200 rounded-xl p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-lg font-bold text-slate-900">Info Biaya &amp; Paket Latihan</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Pilihan paket pertemuan dan iuran bulanan program Bina Aquatik SC.
+              </p>
+            </div>
+            <CreditCard className="w-5 h-5 text-slate-400" />
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {feePackages.map((p) => (
+              <div key={p.id} className="border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-2.5 bg-slate-50/40">
+                <div>
+                  <p className="text-xs font-semibold text-sky-700">{p.programLevel || 'Semua Level'}</p>
+                  <h4 className="text-base font-bold text-slate-900 mt-0.5">{p.name}</h4>
+                  <p className="text-xs text-slate-500 mt-0.5">{p.sessionInfo}</p>
+                </div>
+                <p className="text-xl font-bold font-mono text-sky-800 tabular-nums">
+                  {formatRupiah(p.price)}
+                </p>
+                {p.description && (
+                  <p className="text-xs text-slate-600 leading-relaxed">{p.description}</p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Profil Pelatih */}
       {coaches.length > 0 && (
         <section className="no-print bg-white border border-slate-200 rounded-xl p-6 space-y-4">
           <div className="flex items-center justify-between">
             <div>
-              <h3 className="text-base font-bold text-slate-900">Tim Pelatih Bina Aquatik SC</h3>
+              <h3 className="text-lg font-bold text-slate-900">Profil Pelatih Bina Aquatik SC</h3>
               <p className="text-xs text-slate-500 mt-0.5">
                 Pelatih bersertifikasi mendampingi setiap jenjang dari pengenalan air hingga prestasi.
               </p>
@@ -1090,17 +1287,81 @@ export function ParentPortalView({
             <Award className="w-5 h-5 text-slate-400" />
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {coaches.map((c) => (
-              <div key={c.id} className="border-t border-slate-200 pt-3.5 space-y-1">
-                <p className="text-xs font-semibold text-sky-700">{c.role}</p>
-                <h4 className="text-sm font-bold text-slate-900">{c.name}</h4>
-                <p className="text-xs text-slate-500">{c.license} · {c.experienceYears} th pengalaman</p>
-                <p className="text-xs text-slate-600 leading-relaxed pt-1">{c.bio}</p>
-              </div>
-            ))}
+            {coaches.map((c) => {
+              const hasPhoto = Boolean(c.photoUrl && isSafeHttpUrl(c.photoUrl));
+              const initials = c.name
+                .replace(/^coach\s+/i, '')
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((w) => w[0]?.toUpperCase() || '')
+                .join('');
+              return (
+                <div key={c.id} className="border border-slate-200 rounded-xl p-4 space-y-2.5 bg-slate-50/40">
+                  <div className="flex items-center gap-3">
+                    {hasPhoto ? (
+                      <img
+                        src={c.photoUrl}
+                        alt={c.name}
+                        referrerPolicy="no-referrer"
+                        className="w-14 h-14 rounded-full object-cover border border-slate-200 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-14 h-14 rounded-full bg-sky-100 text-sky-800 font-bold text-base flex items-center justify-center shrink-0">
+                        {initials || 'C'}
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-sky-700 truncate">{c.role}</p>
+                      <h4 className="text-sm font-bold text-slate-900 truncate">{c.name}</h4>
+                      <p className="text-[11px] text-slate-500 truncate">{c.license}</p>
+                    </div>
+                  </div>
+                  {c.assignedLevels && c.assignedLevels.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {c.assignedLevels.map((lvl) => (
+                        <span
+                          key={lvl}
+                          className={`text-[11px] font-semibold px-2 py-0.5 rounded bg-white border border-slate-200 ${levelTextColor(lvl)}`}
+                        >
+                          {lvl}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs text-slate-600 leading-relaxed">{c.bio}</p>
+                </div>
+              );
+            })}
           </div>
         </section>
       )}
+
+      {/* Lokasi Kolam */}
+      <section className="no-print bg-white border border-slate-200 rounded-xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3">
+          <div className="w-10 h-10 rounded-lg bg-sky-50 border border-sky-200 text-sky-700 flex items-center justify-center shrink-0">
+            <MapPin className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Lokasi Kolam Latihan</h3>
+            <p className="text-sm text-slate-600 mt-0.5">
+              {clubMeta?.poolAddress || 'Kolam Renang Bina Aquatik SC'}
+            </p>
+          </div>
+        </div>
+        {mapsHref && (
+          <a
+            href={mapsHref}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={primaryBtnClass}
+          >
+            <MapPin className="w-4 h-4" />
+            Buka di Google Maps
+            <ExternalLink className="w-3.5 h-3.5" />
+          </a>
+        )}
+      </section>
 
       {/* Modal Pendaftaran Online */}
       <Modal
@@ -1116,121 +1377,192 @@ export function ParentPortalView({
         subtitle="Data akan langsung masuk ke admin Bina Aquatik SC untuk diverifikasi."
       >
         <form onSubmit={handleSubmitRegistration} className="space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel required>Jenis Pengajuan</FieldLabel>
-              <select
-                value={regType}
-                onChange={(e) => {
-                  const nextType = e.target.value as RegistrationType;
-                  setRegType(nextType);
-                  if (nextType === 'Anggota Baru') setRegCode('');
-                  setRegSubmittedSuccess(false);
-                  setRegFeedback(null);
-                }}
-                className={inputClass}
-              >
-                <option value="Anggota Baru">Anggota Baru</option>
-                <option value="Daftar Lomba">Daftar Lomba</option>
-                <option value="Tautan Wali">Tautan Wali (Akses SPP)</option>
-              </select>
-            </div>
-            <div>
-              <FieldLabel required>Level Program</FieldLabel>
-              <select
-                value={regLevel}
-                onChange={(e) => setRegLevel(e.target.value as ProgramLevel)}
-                className={inputClass}
-              >
-                {PROGRAM_LEVELS.map((l) => (
-                  <option key={l} value={l}>{l}</option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <FieldLabel required>Nama Orang Tua / Wali</FieldLabel>
-              <input
-                type="text"
-                required
-                value={regApplicant}
-                onChange={(e) => setRegApplicant(e.target.value)}
-                className={inputClass}
-              />
-            </div>
-            <div>
-              <FieldLabel required>Nama Lengkap Perenang</FieldLabel>
-              <input
-                type="text"
-                required
-                value={regSwimmer}
-                onChange={(e) => setRegSwimmer(e.target.value)}
-                className={inputClass}
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            {regType === 'Anggota Baru' ? (
-              <div>
-                <FieldLabel required>Tanggal Lahir Perenang</FieldLabel>
-                <input
-                  type="date"
-                  required
-                  max={new Date().toISOString().slice(0, 10)}
-                  value={regBirthDate}
-                  onChange={(e) => setRegBirthDate(e.target.value)}
-                  className={inputClass}
-                />
-              </div>
-            ) : (
-              <div>
-                <FieldLabel>Kode Anggota (jika sudah terdaftar)</FieldLabel>
-                <input
-                  type="text"
-                  placeholder="BA-2026-001"
-                  value={regCode}
-                  onChange={(e) => setRegCode(e.target.value)}
-                  className={inputClass}
-                />
-              </div>
-            )}
-            <div>
-              <FieldLabel>Nomor WhatsApp</FieldLabel>
-              <input
-                type="tel"
-                placeholder="0812xxxxxxxx"
-                value={regPhone}
-                onChange={(e) => setRegPhone(e.target.value)}
-                className={inputClass}
-              />
-            </div>
-          </div>
-
-          {regType === 'Daftar Lomba' && (
-            <div>
-              <FieldLabel>Event / Kejuaraan</FieldLabel>
-              <input
-                type="text"
-                value={regEvent}
-                onChange={(e) => setRegEvent(e.target.value)}
-                className={inputClass}
-              />
-            </div>
-          )}
-
           <div>
-            <FieldLabel>Catatan Tambahan (Usia / Nomor Lomba / Jadwal Pilihan)</FieldLabel>
-            <textarea
-              rows={3}
-              value={regNotes}
-              onChange={(e) => setRegNotes(e.target.value)}
+            <FieldLabel required>Jenis Pengajuan</FieldLabel>
+            <select
+              value={regType}
+              onChange={(e) => {
+                const nextType = e.target.value as RegistrationType;
+                setRegType(nextType);
+                if (nextType === 'Anggota Baru') {
+                  setRegCode('');
+                  setRegEvent('');
+                  setRegNotes('');
+                }
+                setRegSubmittedSuccess(false);
+                setRegFeedback(null);
+              }}
               className={inputClass}
-              placeholder="Contoh: Usia 7 tahun, pilih jadwal kelas Pemula Sabtu pagi..."
-            />
+            >
+              <option value="Anggota Baru">Anggota Baru</option>
+              <option value="Daftar Lomba">Daftar Lomba</option>
+              <option value="Tautan Wali">Tautan Wali (Akses SPP)</option>
+            </select>
           </div>
+
+          {regType === 'Anggota Baru' ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <FieldLabel required>Nama Anak</FieldLabel>
+                  <input
+                    type="text"
+                    required
+                    value={regSwimmer}
+                    onChange={(e) => setRegSwimmer(e.target.value)}
+                    className={inputClass}
+                    placeholder="Nama lengkap anak"
+                  />
+                </div>
+                <div>
+                  <FieldLabel required>Tanggal Lahir</FieldLabel>
+                  <input
+                    type="date"
+                    required
+                    max={new Date().toISOString().slice(0, 10)}
+                    value={regBirthDate}
+                    onChange={(e) => setRegBirthDate(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <FieldLabel required>Kelas Pilihan</FieldLabel>
+                  <select
+                    value={regLevel}
+                    onChange={(e) => setRegLevel(e.target.value as ProgramLevel)}
+                    className={inputClass}
+                  >
+                    {PROGRAM_LEVELS.map((l) => (
+                      <option key={l} value={l}>{l}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <FieldLabel required>Nama Orang Tua</FieldLabel>
+                  <input
+                    type="text"
+                    required
+                    value={regApplicant}
+                    onChange={(e) => setRegApplicant(e.target.value)}
+                    className={inputClass}
+                    placeholder="Nama ayah/bunda/wali"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <FieldLabel required>Nomor WA</FieldLabel>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="0812xxxxxxxx"
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <FieldLabel required>Alamat Singkat</FieldLabel>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Contoh: Jl. Melati No. 12"
+                    value={regAddress}
+                    onChange={(e) => setRegAddress(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+            </>
+          ) : (
+            <>
+              <div>
+                <FieldLabel required>Level Program</FieldLabel>
+                <select
+                  value={regLevel}
+                  onChange={(e) => setRegLevel(e.target.value as ProgramLevel)}
+                  className={inputClass}
+                >
+                  {PROGRAM_LEVELS.map((l) => (
+                    <option key={l} value={l}>{l}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <FieldLabel required>Nama Orang Tua / Wali</FieldLabel>
+                  <input
+                    type="text"
+                    required
+                    value={regApplicant}
+                    onChange={(e) => setRegApplicant(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <FieldLabel required>Nama Lengkap Perenang</FieldLabel>
+                  <input
+                    type="text"
+                    required
+                    value={regSwimmer}
+                    onChange={(e) => setRegSwimmer(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <FieldLabel>Kode Anggota (jika sudah terdaftar)</FieldLabel>
+                  <input
+                    type="text"
+                    placeholder="BA-2026-001"
+                    value={regCode}
+                    onChange={(e) => setRegCode(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Nomor WhatsApp</FieldLabel>
+                  <input
+                    type="tel"
+                    placeholder="0812xxxxxxxx"
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              </div>
+
+              {regType === 'Daftar Lomba' && (
+                <div>
+                  <FieldLabel>Event / Kejuaraan</FieldLabel>
+                  <input
+                    type="text"
+                    value={regEvent}
+                    onChange={(e) => setRegEvent(e.target.value)}
+                    className={inputClass}
+                  />
+                </div>
+              )}
+
+              <div>
+                <FieldLabel>Catatan Tambahan</FieldLabel>
+                <textarea
+                  rows={3}
+                  value={regNotes}
+                  onChange={(e) => setRegNotes(e.target.value)}
+                  className={inputClass}
+                  placeholder="Catatan tambahan untuk admin..."
+                />
+              </div>
+            </>
+          )}
 
           {regFeedback && (
             <p
@@ -1268,8 +1600,12 @@ export function ParentPortalView({
       <Modal
         open={Boolean(payInvoice)}
         onClose={() => setPayInvoice(null)}
-        title="Konfirmasi Pembayaran"
-        subtitle={payInvoice ? `${payInvoice.invoiceNumber} · ${formatRupiah(payInvoice.amount)}` : ''}
+        title="Kirim Bukti Pembayaran"
+        subtitle={
+          payInvoice
+            ? `${payInvoice.memberName} · ${formatRupiah(payInvoice.amount)} · silakan dibayar paling lambat ${formatDateID(getGraceEndDate(payInvoice.dueDate))}`
+            : ''
+        }
       >
         <form onSubmit={handleConfirmPay} className="space-y-4">
           {clubMeta?.bankInfo && (

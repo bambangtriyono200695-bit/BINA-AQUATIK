@@ -1,20 +1,44 @@
-import React, { useMemo, useState } from 'react';
-import { CalendarCheck, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  CalendarCheck,
+  CheckCircle2,
+  Download,
+  MessageCircle,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Save,
+  Trash2,
+} from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
   BEGINNER_MATERIALS,
+  DEFAULT_HONOR_RATES,
+  FLAT_COMBINED_ATHLETE_LEVELS,
   formatDateID,
+  formatRupiah,
+  getDayNameID,
+  getHonorSchemeForLevel,
+  isPackageLevel,
   PROGRAM_LEVELS,
+  SESSION_SLOTS,
   type Attendance,
   type AttendanceStatus,
+  type Coach,
+  type CoachAccount,
   type Member,
   type ProgramLevel,
+  type SessionSlot,
 } from '../types/club';
 import {
   deleteAttendanceRecord,
   extendMemberSessionQuota,
   logAttendanceWithQuotaUpdate,
+  saveDailyBatchAttendanceAndHonor,
+  syncCoachHonorsForDate,
+  updateAttendanceRecord,
 } from '../services/clubService';
+import { exportAttendanceCsv } from '../utils/exportCsv';
 import {
   EmptyState,
   FieldLabel,
@@ -25,61 +49,295 @@ import {
   secondaryBtnClass,
   statusTextColor,
 } from './UI';
+import { WhatsAppReminderModal } from './WhatsAppReminderModal';
 
 interface AttendanceViewProps {
   members: Member[];
   attendance: Attendance[];
+  coachAccounts?: CoachAccount[];
+  coaches?: Coach[];
   isCoachOnly?: boolean;
+  coachEmail?: string;
   coachDisplayName?: string;
+  assignedLevels?: ProgramLevel[];
+  honorRates?: Partial<Record<ProgramLevel, number>>;
   onRefreshData: () => Promise<void>;
+}
+
+interface CoachOption {
+  value: string; // email if account, or `name::CoachName` if directory-only
+  email: string;
+  name: string;
 }
 
 export function AttendanceView({
   members,
   attendance,
+  coachAccounts = [],
+  coaches = [],
   isCoachOnly = false,
+  coachEmail,
   coachDisplayName,
+  assignedLevels,
+  honorRates,
   onRefreshData,
 }: AttendanceViewProps) {
+  const allowedLevels = useMemo<ProgramLevel[]>(() => {
+    if (isCoachOnly && assignedLevels && assignedLevels.length > 0) {
+      return assignedLevels;
+    }
+    return [...PROGRAM_LEVELS];
+  }, [isCoachOnly, assignedLevels]);
+
+  const hasRestrictedLevels = Boolean(
+    isCoachOnly && assignedLevels && assignedLevels.length > 0
+  );
+
+  // Build coach selector options
+  const coachOptions = useMemo<CoachOption[]>(() => {
+    const opts: CoachOption[] = [];
+    const seenNames = new Set<string>();
+    const seenEmails = new Set<string>();
+
+    if (isCoachOnly && coachEmail) {
+      const cleanEmail = coachEmail.trim().toLowerCase();
+      const myName = coachDisplayName || 'Pelatih';
+      opts.push({ value: cleanEmail, email: cleanEmail, name: myName });
+      seenEmails.add(cleanEmail);
+      seenNames.add(myName.toLowerCase());
+    }
+
+    if (!isCoachOnly) {
+      for (const acc of coachAccounts) {
+        const cleanEmail = acc.email.trim().toLowerCase();
+        if (!cleanEmail || seenEmails.has(cleanEmail)) continue;
+        opts.push({ value: cleanEmail, email: cleanEmail, name: acc.name });
+        seenEmails.add(cleanEmail);
+        seenNames.add(acc.name.toLowerCase());
+      }
+    }
+
+    for (const c of coaches) {
+      if (seenNames.has(c.name.toLowerCase())) continue;
+      opts.push({ value: `name::${c.name}`, email: '', name: c.name });
+      seenNames.add(c.name.toLowerCase());
+    }
+
+    if (opts.length === 0) {
+      opts.push({
+        value: coachEmail ? coachEmail.trim().toLowerCase() : 'name::Pelatih',
+        email: coachEmail ? coachEmail.trim().toLowerCase() : '',
+        name: coachDisplayName || 'Pelatih',
+      });
+    }
+    return opts;
+  }, [isCoachOnly, coachEmail, coachDisplayName, coachAccounts, coaches]);
+
+  const defaultCoachOption = useMemo<CoachOption>(() => {
+    if (isCoachOnly && coachEmail) {
+      const clean = coachEmail.trim().toLowerCase();
+      return coachOptions.find((o) => o.email === clean) || coachOptions[0];
+    }
+    return coachOptions[0];
+  }, [isCoachOnly, coachEmail, coachOptions]);
+
+  const resolveCoachOption = (val: string): CoachOption => {
+    return coachOptions.find((o) => o.value === val) || defaultCoachOption;
+  };
+
+  // Daily Batch Attendance state
+  const [batchDate, setBatchDate] = useState(new Date().toISOString().slice(0, 10));
+  const [batchSlot, setBatchSlot] = useState<SessionSlot>('Sore');
+  const [batchLevel, setBatchLevel] = useState<ProgramLevel>(allowedLevels[0] || 'Pemula');
+  const [statusMap, setStatusMap] = useState<Record<string, AttendanceStatus>>({});
+  const [coachValMap, setCoachValMap] = useState<Record<string, string>>({});
+  const [noteMap, setNoteMap] = useState<Record<string, string>>({});
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const [levelFilter, setLevelFilter] = useState<'Semua' | ProgramLevel>('Semua');
   const [modalOpen, setModalOpen] = useState(false);
 
+  // Single-record add modal state
   const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.id || '');
   const [sessionDate, setSessionDate] = useState(new Date().toISOString().slice(0, 10));
+  const [sessionSlot, setSessionSlot] = useState<SessionSlot>('Sore');
   const [status, setStatus] = useState<AttendanceStatus>('Hadir');
+  const [singleCoachVal, setSingleCoachVal] = useState(defaultCoachOption.value);
   const [materialCovered, setMaterialCovered] = useState(BEGINNER_MATERIALS[0]);
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
+
+  // Edit existing attendance modal state
+  const [editingAtt, setEditingAtt] = useState<Attendance | null>(null);
+  const [editStatus, setEditStatus] = useState<AttendanceStatus>('Hadir');
+  const [editSlot, setEditSlot] = useState<SessionSlot>('Sore');
+  const [editCoachVal, setEditCoachVal] = useState(defaultCoachOption.value);
+  const [editNotes, setEditNotes] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [reminderMember, setReminderMember] = useState<Member | null>(null);
+
+  useEffect(() => {
+    if (!allowedLevels.includes(batchLevel) && allowedLevels.length > 0) {
+      setBatchLevel(allowedLevels[0]);
+    }
+  }, [allowedLevels, batchLevel]);
+
+  const scopedMembers = useMemo(
+    () =>
+      members.filter(
+        (m) => !hasRestrictedLevels || allowedLevels.includes(m.programLevel)
+      ),
+    [members, hasRestrictedLevels, allowedLevels]
+  );
+
+  const batchMembers = useMemo(
+    () =>
+      scopedMembers.filter(
+        (m) => m.programLevel === batchLevel && m.status === 'Aktif'
+      ),
+    [scopedMembers, batchLevel]
+  );
+
+  // Pre-fill status, coach, and notes from existing attendance on the selected date & slot
+  useEffect(() => {
+    const nextStatus: Record<string, AttendanceStatus> = {};
+    const nextCoach: Record<string, string> = {};
+    const nextNotes: Record<string, string> = {};
+
+    for (const m of batchMembers) {
+      const existing = attendance.find(
+        (a) =>
+          a.memberId === m.id &&
+          a.sessionDate === batchDate &&
+          (a.sessionSlot || 'Sore') === batchSlot
+      );
+      nextStatus[m.id] = existing ? existing.status : 'Alfa';
+      if (existing) {
+        const existingEmail = (existing.coachEmail || '').trim().toLowerCase();
+        const matchByEmail = existingEmail
+          ? coachOptions.find((o) => o.email === existingEmail)
+          : undefined;
+        const matchByName = coachOptions.find(
+          (o) => o.name.toLowerCase() === existing.coachName.toLowerCase()
+        );
+        nextCoach[m.id] = (matchByEmail || matchByName || defaultCoachOption).value;
+      } else {
+        nextCoach[m.id] = defaultCoachOption.value;
+      }
+      nextNotes[m.id] = existing?.notes || '';
+    }
+    setStatusMap(nextStatus);
+    setCoachValMap(nextCoach);
+    setNoteMap(nextNotes);
+  }, [batchMembers, attendance, batchDate, batchSlot, batchLevel, coachOptions, defaultCoachOption]);
 
   const selectedMember = useMemo(
-    () => members.find((m) => m.id === selectedMemberId) || members[0] || null,
-    [members, selectedMemberId]
+    () =>
+      scopedMembers.find((m) => m.id === selectedMemberId) ||
+      scopedMembers[0] ||
+      null,
+    [scopedMembers, selectedMemberId]
   );
 
   const packageMembers = useMemo(
-    () => members.filter((m) => m.sessionQuota > 0 && m.status === 'Aktif'),
-    [members]
+    () => scopedMembers.filter((m) => m.sessionQuota > 0 && m.status === 'Aktif'),
+    [scopedMembers]
   );
 
   const filteredLogs = useMemo(
     () =>
-      attendance.filter((a) => levelFilter === 'Semua' || a.programLevel === levelFilter),
-    [attendance, levelFilter]
+      attendance.filter((a) => {
+        if (hasRestrictedLevels && !allowedLevels.includes(a.programLevel)) return false;
+        return levelFilter === 'Semua' || a.programLevel === levelFilter;
+      }),
+    [attendance, levelFilter, hasRestrictedLevels, allowedLevels]
   );
 
+  const presentCount = batchMembers.filter((m) => statusMap[m.id] === 'Hadir').length;
+  const activeScheme = getHonorSchemeForLevel(batchLevel);
+  const activeRate = honorRates?.[batchLevel] ?? DEFAULT_HONOR_RATES[batchLevel] ?? 0;
+
+  const fallbackCoachAccount =
+    isCoachOnly && coachEmail
+      ? {
+          email: coachEmail.trim().toLowerCase(),
+          name: coachDisplayName || 'Pelatih',
+          honorRates,
+        }
+      : undefined;
+
+  const handleSaveBatch = async () => {
+    if (batchMembers.length === 0) return;
+    setBatchBusy(true);
+    setFeedback(null);
+    try {
+      const entries = batchMembers.map((m) => {
+        const chosen = resolveCoachOption(coachValMap[m.id] || defaultCoachOption.value);
+        return {
+          member: m,
+          status: statusMap[m.id] || 'Alfa',
+          coachEmail: chosen.email,
+          coachName: chosen.name,
+          notes: noteMap[m.id] || '',
+        };
+      });
+
+      const res = await saveDailyBatchAttendanceAndHonor({
+        sessionDate: batchDate,
+        sessionSlot: batchSlot,
+        programLevel: batchLevel,
+        entries,
+        coachAccounts,
+        fallbackCoachAccount,
+        isAdmin: !isCoachOnly,
+        filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
+      });
+
+      let honorNote = '';
+      if (res.syncedHonors > 0) {
+        honorNote = ' Honor pelatih otomatis disinkronkan tanpa dobel.';
+      }
+      if (res.lockedHonors > 0) {
+        honorNote += ' Sebagian honor sesi sudah dibayar sehingga tidak diubah.';
+      }
+
+      setFeedback(
+        `Absensi ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}) tersimpan: ${res.presentCount}/${res.savedCount} hadir.${honorNote}`
+      );
+      await onRefreshData();
+    } catch (err) {
+      setFeedback(
+        err instanceof Error ? err.message : 'Gagal menyimpan absensi harian.'
+      );
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleToggleAllStatus = (st: AttendanceStatus) => {
+    const next: Record<string, AttendanceStatus> = {};
+    for (const m of batchMembers) {
+      next[m.id] = st;
+    }
+    setStatusMap(next);
+  };
+
   const handleOpenAdd = (memberId?: string) => {
-    const target = memberId || members[0]?.id || '';
+    const target = memberId || scopedMembers[0]?.id || '';
     setSelectedMemberId(target);
-    const found = members.find((m) => m.id === target);
+    const found = scopedMembers.find((m) => m.id === target);
     const nextIdx = found ? found.sessionUsed % BEGINNER_MATERIALS.length : 0;
     setMaterialCovered(
-      found?.programLevel === 'Pemula'
+      found && isPackageLevel(found.programLevel)
         ? BEGINNER_MATERIALS[nextIdx]
         : 'Program Daya Tahan & Teknik Renang'
     );
-    setSessionDate(new Date().toISOString().slice(0, 10));
+    setSessionDate(batchDate);
+    setSessionSlot(batchSlot);
     setStatus('Hadir');
+    setSingleCoachVal(defaultCoachOption.value);
     setNotes('');
     setModalOpen(true);
   };
@@ -90,6 +348,7 @@ export function AttendanceView({
     setBusy(true);
     setFeedback(null);
     try {
+      const chosen = resolveCoachOption(singleCoachVal);
       const shouldConsume = status === 'Hadir' && selectedMember.sessionQuota > 0;
       const newUsed = shouldConsume
         ? selectedMember.sessionUsed + 1
@@ -108,18 +367,31 @@ export function AttendanceView({
           sessionNumber: sessionNum,
           totalSessions: selectedMember.sessionQuota,
           sessionDate,
+          sessionSlot,
           status,
           materialCovered,
-          coachName: coachDisplayName || selectedMember.coachName,
+          coachName: chosen.name,
+          coachEmail: chosen.email,
           notes,
         },
         shouldConsume,
         newUsed
       );
+
+      if (chosen.email) {
+        await syncCoachHonorsForDate({
+          sessionDate,
+          coachAccounts,
+          fallbackCoachAccount,
+          filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
+          isAdmin: !isCoachOnly,
+        });
+      }
+
       setModalOpen(false);
       setFeedback(
         shouldConsume
-          ? `Absensi tersimpan. Pertemuan ${selectedMember.fullName} menjadi ${newUsed}/${selectedMember.sessionQuota}.`
+          ? `Absensi tersimpan. Pertemuan ${selectedMember.fullName} menjadi ${newUsed}/${selectedMember.sessionQuota}. Honor disinkronkan.`
           : `Absensi ${selectedMember.fullName} berhasil dicatat.`
       );
       await onRefreshData();
@@ -127,6 +399,71 @@ export function AttendanceView({
       setFeedback(err instanceof Error ? err.message : 'Gagal menyimpan absensi.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const openEdit = (att: Attendance) => {
+    setEditingAtt(att);
+    setEditStatus(att.status);
+    setEditSlot(att.sessionSlot || 'Sore');
+    const existingEmail = (att.coachEmail || '').trim().toLowerCase();
+    const matchByEmail = existingEmail
+      ? coachOptions.find((o) => o.email === existingEmail)
+      : undefined;
+    const matchByName = coachOptions.find(
+      (o) => o.name.toLowerCase() === att.coachName.toLowerCase()
+    );
+    setEditCoachVal((matchByEmail || matchByName || defaultCoachOption).value);
+    setEditNotes(att.notes || '');
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAtt) return;
+    setEditBusy(true);
+    setFeedback(null);
+    try {
+      const chosen = resolveCoachOption(editCoachVal);
+      const member = members.find((m) => m.id === editingAtt.memberId);
+      await updateAttendanceRecord(
+        editingAtt,
+        {
+          status: editStatus,
+          sessionSlot: editSlot,
+          coachName: chosen.name,
+          coachEmail: chosen.email,
+          notes: editNotes,
+        },
+        member
+      );
+
+      await syncCoachHonorsForDate({
+        sessionDate: editingAtt.sessionDate,
+        coachAccounts,
+        fallbackCoachAccount,
+        filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
+        isAdmin: !isCoachOnly,
+        knownSlotsToCheck:
+          isCoachOnly && coachEmail
+            ? [
+                {
+                  coachEmail: coachEmail.trim().toLowerCase(),
+                  sessionSlot: editingAtt.sessionSlot || 'Sore',
+                  programLevel: editingAtt.programLevel,
+                },
+              ]
+            : undefined,
+      });
+
+      setEditingAtt(null);
+      setFeedback(
+        `Absensi ${editingAtt.memberName} (${formatDateID(editingAtt.sessionDate)}) diperbarui & honor otomatis disesuaikan.`
+      );
+      await onRefreshData();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Gagal memperbarui absensi.');
+    } finally {
+      setEditBusy(false);
     }
   };
 
@@ -138,7 +475,14 @@ export function AttendanceView({
 
   const handleDelete = async (att: Attendance) => {
     if (!confirm(`Hapus catatan absensi ${att.memberName} (${formatDateID(att.sessionDate)})?`)) return;
-    await deleteAttendanceRecord(att.id);
+    const member = members.find((m) => m.id === att.memberId);
+    await deleteAttendanceRecord(att.id, { existing: att, member });
+    await syncCoachHonorsForDate({
+      sessionDate: att.sessionDate,
+      coachAccounts,
+      isAdmin: true,
+    });
+    setFeedback(`Absensi ${att.memberName} dihapus & honor otomatis diperbarui.`);
     await onRefreshData();
   };
 
@@ -146,20 +490,35 @@ export function AttendanceView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Absensi &amp; Pertemuan Kelas</h1>
+          <h1 className="text-2xl font-bold text-slate-900">Absensi Harian &amp; Sesi</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Catat kehadiran setiap sesi. Untuk kelas Pemula &amp; paket sesi, sisa kuota otomatis diperbarui dan langsung terlihat oleh orang tua.
+            {hasRestrictedLevels
+              ? `Anda dapat mengisi absensi untuk kelas yang Anda pegang: ${allowedLevels.join(', ')}.`
+              : 'Pilih status kehadiran dan coach pengajar per atlet. Honor otomatis terhitung hanya untuk atlet Hadir.'}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => handleOpenAdd()}
-          disabled={members.length === 0}
-          className={primaryBtnClass}
-        >
-          <Plus className="w-4 h-4" />
-          Catat Pertemuan / Absensi
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {!isCoachOnly && (
+            <button
+              type="button"
+              onClick={() => exportAttendanceCsv(filteredLogs)}
+              disabled={filteredLogs.length === 0}
+              className={secondaryBtnClass}
+            >
+              <Download className="w-4 h-4" />
+              Export Excel/CSV
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => handleOpenAdd()}
+            disabled={scopedMembers.length === 0}
+            className={secondaryBtnClass}
+          >
+            <Plus className="w-4 h-4" />
+            Catat Satuan / Materi
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -168,7 +527,216 @@ export function AttendanceView({
         </div>
       )}
 
-      {/* Package Session Quota Grid (Kelas Pemula & Lanjutan) */}
+      {/* Simple Daily Batch Attendance Card */}
+      <section className="bg-white border border-sky-200 rounded-2xl p-5 sm:p-6 space-y-4 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-sky-700" />
+              <h2 className="text-base font-bold text-slate-900">Absensi Harian Cepat</h2>
+            </div>
+            <p className="text-xs text-slate-500">
+              {getDayNameID(batchDate)}, {formatDateID(batchDate)} · Sesi {batchSlot}
+              {activeRate > 0 && (
+                <span className="ml-1 font-semibold text-sky-700">
+                  · Tarif {batchLevel}: {formatRupiah(activeRate)}{' '}
+                  {activeScheme === 'per_atlet' ? '/ atlet hadir' : '/ sesi'}
+                </span>
+              )}
+              {FLAT_COMBINED_ATHLETE_LEVELS.includes(batchLevel) && (
+                <span className="ml-1 text-slate-500">
+                  (Atlet &amp; Pra-Atlet gabungan di sesi sama = dihitung 1x)
+                </span>
+              )}
+            </p>
+          </div>
+          <div className="grid grid-cols-2 sm:flex sm:items-end gap-3">
+            <div>
+              <FieldLabel>Tanggal</FieldLabel>
+              <input
+                type="date"
+                value={batchDate}
+                onChange={(e) => setBatchDate(e.target.value)}
+                className={`${inputClass} py-1.5 text-xs`}
+              />
+            </div>
+            <div>
+              <FieldLabel>Sesi</FieldLabel>
+              <select
+                value={batchSlot}
+                onChange={(e) => setBatchSlot(e.target.value as SessionSlot)}
+                className={`${inputClass} py-1.5 text-xs`}
+              >
+                {SESSION_SLOTS.map((sl) => (
+                  <option key={sl} value={sl}>
+                    {sl}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-span-2 sm:col-span-1">
+              <FieldLabel>Kelas</FieldLabel>
+              <select
+                value={batchLevel}
+                onChange={(e) => setBatchLevel(e.target.value as ProgramLevel)}
+                className={`${inputClass} py-1.5 text-xs`}
+              >
+                {allowedLevels.map((lvl) => (
+                  <option key={lvl} value={lvl}>
+                    {lvl}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+        </div>
+
+        {isCoachOnly && !hasRestrictedLevels && (
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
+            Kelas pegangan Anda belum diatur oleh admin. Hubungi admin Bina Aquatik SC agar tarif dan kelas tampil sesuai penugasan.
+          </div>
+        )}
+
+        {batchMembers.length === 0 ? (
+          <div className="p-6 text-center text-xs text-slate-500 border border-dashed border-slate-200 rounded-xl">
+            Belum ada anggota aktif di kelas <strong>{batchLevel}</strong>.
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="font-semibold text-slate-700 tabular-nums">
+                Hadir: <span className="text-emerald-700">{presentCount}</span> / {batchMembers.length} anak
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllStatus('Hadir')}
+                  className="px-2.5 py-1 text-xs font-medium text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer"
+                >
+                  Semua Hadir
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleToggleAllStatus('Alfa')}
+                  className="px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
+                >
+                  Kosongkan
+                </button>
+              </div>
+            </div>
+
+            <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              {batchMembers.map((m) => {
+                const st = statusMap[m.id] || 'Alfa';
+                const isPresent = st === 'Hadir';
+                const rem = m.sessionQuota > 0 ? Math.max(0, m.sessionQuota - m.sessionUsed) : null;
+                return (
+                  <div
+                    key={m.id}
+                    className={`p-3 sm:px-4 grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center transition-colors ${
+                      isPresent ? 'bg-emerald-50/50' : 'bg-white'
+                    }`}
+                  >
+                    <label className="lg:col-span-4 flex items-center gap-3 cursor-pointer select-none min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={isPresent}
+                        onChange={(e) =>
+                          setStatusMap((prev) => ({
+                            ...prev,
+                            [m.id]: e.target.checked ? 'Hadir' : 'Alfa',
+                          }))
+                        }
+                        className="w-5 h-5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-slate-900 truncate">
+                          {m.fullName}
+                        </p>
+                        <p className="text-[11px] text-slate-500 tabular-nums">
+                          <span className={`font-semibold ${statusTextColor(st)}`}>
+                            {st === 'Alfa' ? 'Tidak Hadir' : st}
+                          </span>
+                          {rem !== null ? ` · Sisa ${rem} sesi` : ''}
+                        </p>
+                      </div>
+                    </label>
+
+                    <div className="lg:col-span-2">
+                      <select
+                        value={st}
+                        aria-label={`Status ${m.fullName}`}
+                        onChange={(e) =>
+                          setStatusMap((prev) => ({
+                            ...prev,
+                            [m.id]: e.target.value as AttendanceStatus,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                      >
+                        {ATTENDANCE_STATUSES.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt === 'Alfa' ? 'Alpa' : opt}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-3">
+                      <select
+                        value={coachValMap[m.id] || defaultCoachOption.value}
+                        aria-label={`Coach pengajar ${m.fullName}`}
+                        onChange={(e) =>
+                          setCoachValMap((prev) => ({
+                            ...prev,
+                            [m.id]: e.target.value,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                      >
+                        {coachOptions.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="lg:col-span-3">
+                      <input
+                        type="text"
+                        value={noteMap[m.id] || ''}
+                        onChange={(e) =>
+                          setNoteMap((prev) => ({ ...prev, [m.id]: e.target.value }))
+                        }
+                        placeholder="Catatan (opsional)"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
+              <p className="text-[11px] text-slate-500">
+                Hanya status <strong>Hadir</strong> yang dihitung honor &amp; memotong paket. Izin, Sakit, dan Alpa tidak dihitung.
+              </p>
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={handleSaveBatch}
+                className={`${primaryBtnClass} shrink-0`}
+              >
+                <Save className="w-4 h-4" />
+                {batchBusy ? 'Menyimpan...' : 'Simpan Absensi Harian'}
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+
+      {/* Package Session Quota Grid */}
       {packageMembers.length > 0 && (
         <section className="space-y-3">
           <h2 className="text-base font-bold text-slate-900">Pemantauan Kuota Paket Pertemuan</h2>
@@ -203,11 +771,11 @@ export function AttendanceView({
                       Terpakai {m.sessionUsed} dari {m.sessionQuota} pertemuan
                     </p>
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => handleOpenAdd(m.id)}
-                      className="flex-1 px-3 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors cursor-pointer"
+                      className="flex-1 min-w-[100px] px-3 py-1.5 text-xs font-medium text-white bg-sky-600 hover:bg-sky-700 rounded-lg transition-colors cursor-pointer"
                     >
                       Catat Hadir
                     </button>
@@ -220,6 +788,16 @@ export function AttendanceView({
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         +8 Sesi
+                      </button>
+                    )}
+                    {!isCoachOnly && rem <= 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setReminderMember(m)}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        Kirim Pengingat WA
                       </button>
                     )}
                   </div>
@@ -235,7 +813,7 @@ export function AttendanceView({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-base font-bold text-slate-900">Riwayat Pertemuan &amp; Kehadiran</h2>
           <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-            {(['Semua', ...PROGRAM_LEVELS] as const).map((lvl) => (
+            {(['Semua', ...allowedLevels] as const).map((lvl) => (
               <button
                 key={lvl}
                 type="button"
@@ -256,7 +834,7 @@ export function AttendanceView({
           <EmptyState
             icon={<CalendarCheck className="w-5 h-5" />}
             title="Belum Ada Catatan Absensi"
-            description="Mulai catat kehadiran dan materi latihan agar orang tua dapat memantau progres anaknya secara online."
+            description="Mulai centang kehadiran harian di atas agar orang tua dan perhitungan honor serta rapot 3 bulan terisi otomatis."
           />
         ) : (
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -264,21 +842,21 @@ export function AttendanceView({
               <table className="w-full text-sm">
                 <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
                   <tr>
-                    <th className="text-left font-semibold px-4 py-3">Tanggal</th>
+                    <th className="text-left font-semibold px-4 py-3">Tanggal &amp; Sesi</th>
                     <th className="text-left font-semibold px-4 py-3">Perenang</th>
+                    <th className="text-left font-semibold px-4 py-3">Coach</th>
                     <th className="text-left font-semibold px-4 py-3">Pertemuan</th>
-                    <th className="text-left font-semibold px-4 py-3">Materi Latihan</th>
+                    <th className="text-left font-semibold px-4 py-3">Materi / Catatan</th>
                     <th className="text-left font-semibold px-4 py-3">Status</th>
-                    {!isCoachOnly && (
-                      <th className="text-right font-semibold px-4 py-3">Aksi</th>
-                    )}
+                    <th className="text-right font-semibold px-4 py-3">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredLogs.map((att) => (
                     <tr key={att.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                        {formatDateID(att.sessionDate)}
+                        <p className="font-medium text-slate-900">{formatDateID(att.sessionDate)}</p>
+                        <p className="text-[11px] text-slate-500">Sesi {att.sessionSlot || 'Sore'}</p>
                       </td>
                       <td className="px-4 py-3">
                         <p className="font-semibold text-slate-900">{att.memberName}</p>
@@ -287,27 +865,43 @@ export function AttendanceView({
                           <span className={levelTextColor(att.programLevel)}>{att.programLevel}</span>
                         </p>
                       </td>
+                      <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
+                        {att.coachName || '-'}
+                      </td>
                       <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
-                        {att.totalSessions > 0 ? `Ke-${att.sessionNumber} / ${att.totalSessions}` : `Sesi ${att.sessionNumber}`}
+                        {att.totalSessions > 0 ? `Ke-${att.sessionNumber} / ${att.totalSessions}` : `Sesi ${att.sessionNumber || '-'}`}
                       </td>
                       <td className="px-4 py-3">
                         <p className="text-slate-900">{att.materialCovered || '-'}</p>
                         {att.notes && <p className="text-xs text-slate-500 mt-0.5">{att.notes}</p>}
                       </td>
                       <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
-                        <span className={statusTextColor(att.status)}>{att.status}</span>
+                        <span className={statusTextColor(att.status)}>
+                          {att.status === 'Alfa' ? 'Alpa' : att.status}
+                        </span>
                       </td>
-                      {!isCoachOnly && (
-                        <td className="px-4 py-3 text-right">
+                      <td className="px-4 py-3 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => handleDelete(att)}
-                            className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                            onClick={() => openEdit(att)}
+                            title="Edit absensi"
+                            className="p-1.5 text-slate-400 hover:text-sky-700 hover:bg-sky-50 rounded-md cursor-pointer"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            <Pencil className="w-4 h-4" />
                           </button>
-                        </td>
-                      )}
+                          {!isCoachOnly && (
+                            <button
+                              type="button"
+                              onClick={() => handleDelete(att)}
+                              title="Hapus absensi"
+                              className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -317,12 +911,12 @@ export function AttendanceView({
         )}
       </section>
 
-      {/* Modal Catat Pertemuan */}
+      {/* Modal Catat Pertemuan Satuan */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
-        title="Catat Pertemuan / Absensi"
-        subtitle="Status Hadir akan otomatis menambah hitungan pertemuan terpakai pada paket kelas Pemula."
+        title="Catat Pertemuan / Absensi Satuan"
+        subtitle="Status Hadir akan menambah hitungan pertemuan paket & menyinkronkan honor coach."
       >
         <form onSubmit={handleSave} className="space-y-4">
           <div>
@@ -331,14 +925,14 @@ export function AttendanceView({
               value={selectedMemberId}
               onChange={(e) => {
                 setSelectedMemberId(e.target.value);
-                const found = members.find((m) => m.id === e.target.value);
-                if (found?.programLevel === 'Pemula') {
+                const found = scopedMembers.find((m) => m.id === e.target.value);
+                if (found && isPackageLevel(found.programLevel)) {
                   setMaterialCovered(BEGINNER_MATERIALS[found.sessionUsed % BEGINNER_MATERIALS.length]);
                 }
               }}
               className={inputClass}
             >
-              {members.map((m) => (
+              {scopedMembers.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.memberCode} — {m.fullName} ({m.programLevel}
                   {m.sessionQuota > 0 ? ` · ${m.sessionUsed}/${m.sessionQuota}` : ''})
@@ -347,7 +941,7 @@ export function AttendanceView({
             </select>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <FieldLabel required>Tanggal Latihan</FieldLabel>
               <input
@@ -359,6 +953,18 @@ export function AttendanceView({
               />
             </div>
             <div>
+              <FieldLabel required>Sesi</FieldLabel>
+              <select
+                value={sessionSlot}
+                onChange={(e) => setSessionSlot(e.target.value as SessionSlot)}
+                className={inputClass}
+              >
+                {SESSION_SLOTS.map((sl) => (
+                  <option key={sl} value={sl}>{sl}</option>
+                ))}
+              </select>
+            </div>
+            <div>
               <FieldLabel required>Status Kehadiran</FieldLabel>
               <select
                 value={status}
@@ -366,10 +972,27 @@ export function AttendanceView({
                 className={inputClass}
               >
                 {ATTENDANCE_STATUSES.map((st) => (
-                  <option key={st} value={st}>{st}</option>
+                  <option key={st} value={st}>
+                    {st === 'Alfa' ? 'Alpa' : st}
+                  </option>
                 ))}
               </select>
             </div>
+          </div>
+
+          <div>
+            <FieldLabel required>Coach Pengajar</FieldLabel>
+            <select
+              value={singleCoachVal}
+              onChange={(e) => setSingleCoachVal(e.target.value)}
+              className={inputClass}
+            >
+              {coachOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div>
@@ -390,7 +1013,7 @@ export function AttendanceView({
           </div>
 
           <div>
-            <FieldLabel>Catatan Pelatih untuk Orang Tua</FieldLabel>
+            <FieldLabel>Catatan Pelatih (opsional)</FieldLabel>
             <textarea
               rows={2}
               value={notes}
@@ -410,6 +1033,88 @@ export function AttendanceView({
           </div>
         </form>
       </Modal>
+
+      {/* Modal Edit Absensi */}
+      <Modal
+        open={Boolean(editingAtt)}
+        onClose={() => setEditingAtt(null)}
+        title="Edit Catatan Absensi"
+        subtitle={
+          editingAtt
+            ? `${editingAtt.memberName} · ${formatDateID(editingAtt.sessionDate)}`
+            : ''
+        }
+      >
+        <form onSubmit={handleSaveEdit} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <FieldLabel required>Status Kehadiran</FieldLabel>
+              <select
+                value={editStatus}
+                onChange={(e) => setEditStatus(e.target.value as AttendanceStatus)}
+                className={inputClass}
+              >
+                {ATTENDANCE_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st === 'Alfa' ? 'Alpa' : st}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <FieldLabel required>Sesi</FieldLabel>
+              <select
+                value={editSlot}
+                onChange={(e) => setEditSlot(e.target.value as SessionSlot)}
+                className={inputClass}
+              >
+                {SESSION_SLOTS.map((sl) => (
+                  <option key={sl} value={sl}>{sl}</option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <FieldLabel required>Coach Pengajar</FieldLabel>
+            <select
+              value={editCoachVal}
+              onChange={(e) => setEditCoachVal(e.target.value)}
+              className={inputClass}
+            >
+              {coachOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <FieldLabel>Catatan</FieldLabel>
+            <textarea
+              rows={2}
+              value={editNotes}
+              onChange={(e) => setEditNotes(e.target.value)}
+              className={inputClass}
+            />
+          </div>
+
+          <div className="flex justify-end gap-2 pt-2">
+            <button type="button" onClick={() => setEditingAtt(null)} className={secondaryBtnClass}>
+              Batal
+            </button>
+            <button type="submit" disabled={editBusy} className={primaryBtnClass}>
+              {editBusy ? 'Menyimpan...' : 'Simpan Perubahan'}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
+      <WhatsAppReminderModal
+        member={reminderMember}
+        onClose={() => setReminderMember(null)}
+      />
     </div>
   );
 }

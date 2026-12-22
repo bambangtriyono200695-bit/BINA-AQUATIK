@@ -1,15 +1,25 @@
 import React, { useMemo, useState } from 'react';
-import { CheckCircle2, Plus, Trash2, Wallet } from 'lucide-react';
+import { CheckCircle2, Download, Plus, RefreshCw, Trash2, Wallet } from 'lucide-react';
 import {
   formatDateID,
   formatRupiah,
+  getEffectiveInvoiceStatus,
+  getGraceEndDate,
   INVOICE_CATEGORIES,
+  isMonthlySppLevel,
+  isPackageLevel,
+  SPP_MONTHLY_AMOUNT,
   type Invoice,
   type InvoiceCategory,
   type InvoiceStatus,
   type Member,
 } from '../types/club';
-import { deleteInvoice, saveInvoice } from '../services/clubService';
+import {
+  deleteInvoice,
+  ensureMonthlySppInvoices,
+  saveInvoice,
+} from '../services/clubService';
+import { exportInvoicesCsv } from '../utils/exportCsv';
 import {
   EmptyState,
   FieldLabel,
@@ -36,26 +46,56 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
   const [title, setTitle] = useState('SPP Bulanan');
   const [category, setCategory] = useState<InvoiceCategory>('SPP Bulanan');
   const [period, setPeriod] = useState('Januari 2027');
-  const [amount, setAmount] = useState(450000);
-  const [dueDate, setDueDate] = useState('2027-01-10');
+  const [amount, setAmount] = useState(SPP_MONTHLY_AMOUNT);
+  const [dueDate, setDueDate] = useState(new Date().toISOString().slice(0, 10));
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  const [syncingSpp, setSyncingSpp] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const filtered = useMemo(
     () =>
-      invoices.filter((i) => statusFilter === 'Semua' || i.status === statusFilter),
+      invoices.filter(
+        (i) => statusFilter === 'Semua' || getEffectiveInvoiceStatus(i) === statusFilter
+      ),
     [invoices, statusFilter]
   );
 
   const totals = useMemo(() => {
-    const lunas = invoices.filter((i) => i.status === 'Lunas').reduce((s, i) => s + i.amount, 0);
-    const verif = invoices
-      .filter((i) => i.status === 'Menunggu Verifikasi')
+    const lunas = invoices
+      .filter((i) => getEffectiveInvoiceStatus(i) === 'Lunas')
       .reduce((s, i) => s + i.amount, 0);
-    const belum = invoices.filter((i) => i.status === 'Belum Bayar').reduce((s, i) => s + i.amount, 0);
-    return { lunas, verif, belum };
+    const verif = invoices
+      .filter((i) => getEffectiveInvoiceStatus(i) === 'Menunggu Verifikasi')
+      .reduce((s, i) => s + i.amount, 0);
+    const belum = invoices
+      .filter((i) => getEffectiveInvoiceStatus(i) === 'Belum Bayar')
+      .reduce((s, i) => s + i.amount, 0);
+    const terlambat = invoices
+      .filter((i) => getEffectiveInvoiceStatus(i) === 'Terlambat')
+      .reduce((s, i) => s + i.amount, 0);
+    return { lunas, verif, belum, terlambat };
   }, [invoices]);
+
+  const handleSyncSpp = async () => {
+    setSyncingSpp(true);
+    setFeedback(null);
+    try {
+      const res = await ensureMonthlySppInvoices(members, invoices);
+      if (res.createdCount === 0 && res.markedLateCount === 0) {
+        setFeedback('Semua tagihan SPP bulanan (Rp250.000) sudah mutakhir.');
+      } else {
+        setFeedback(
+          `Sinkronisasi selesai: ${res.createdCount} tagihan SPP baru dibuat, ${res.markedLateCount} tagihan diperbarui ke Terlambat.`
+        );
+      }
+      await onRefreshData();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Gagal menyinkronkan SPP otomatis.');
+    } finally {
+      setSyncingSpp(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,18 +167,44 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
             Kelola tagihan SPP bulanan, paket pertemuan kelas Pemula, biaya lomba, dan verifikasi pembayaran orang tua.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setMemberId(members[0]?.id || '');
-            setModalOpen(true);
-          }}
-          disabled={members.length === 0}
-          className={primaryBtnClass}
-        >
-          <Plus className="w-4 h-4" />
-          Buat Tagihan
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => exportInvoicesCsv(filtered)}
+            disabled={filtered.length === 0}
+            className={secondaryBtnClass}
+          >
+            <Download className="w-4 h-4" />
+            Export Excel/CSV
+          </button>
+          <button
+            type="button"
+            onClick={handleSyncSpp}
+            disabled={syncingSpp || members.length === 0}
+            className={secondaryBtnClass}
+          >
+            <RefreshCw className={`w-4 h-4 ${syncingSpp ? 'animate-spin' : ''}`} />
+            {syncingSpp ? 'Menyinkronkan...' : 'Sinkronkan SPP Otomatis'}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const first = members[0];
+              setMemberId(first?.id || '');
+              if (first && isMonthlySppLevel(first.programLevel)) {
+                setCategory('SPP Bulanan');
+                setTitle(`SPP Bulanan Kelas ${first.programLevel}`);
+                setAmount(SPP_MONTHLY_AMOUNT);
+              }
+              setModalOpen(true);
+            }}
+            disabled={members.length === 0}
+            className={primaryBtnClass}
+          >
+            <Plus className="w-4 h-4" />
+            Buat Tagihan
+          </button>
+        </div>
       </div>
 
       {feedback && (
@@ -148,7 +214,7 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
       )}
 
       {/* Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 bg-white border border-slate-200 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
         <div className="p-5">
           <p className="text-xs text-slate-500 font-medium">Total Lunas</p>
           <p className="text-xl font-bold text-emerald-700 font-mono tabular-nums mt-1">
@@ -163,15 +229,21 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
         </div>
         <div className="p-5">
           <p className="text-xs text-slate-500 font-medium">Belum Bayar</p>
-          <p className="text-xl font-bold text-rose-700 font-mono tabular-nums mt-1">
+          <p className="text-xl font-bold text-sky-700 font-mono tabular-nums mt-1">
             {formatRupiah(totals.belum)}
+          </p>
+        </div>
+        <div className="p-5">
+          <p className="text-xs text-slate-500 font-medium">Terlambat</p>
+          <p className="text-xl font-bold text-rose-700 font-mono tabular-nums mt-1">
+            {formatRupiah(totals.terlambat)}
           </p>
         </div>
       </div>
 
       {/* Filter Tabs */}
-      <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit overflow-x-auto">
-        {(['Semua', 'Belum Bayar', 'Menunggu Verifikasi', 'Lunas'] as const).map((st) => (
+      <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit max-w-full overflow-x-auto">
+        {(['Semua', 'Belum Bayar', 'Terlambat', 'Menunggu Verifikasi', 'Lunas'] as const).map((st) => (
           <button
             key={st}
             type="button"
@@ -201,47 +273,52 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
                   <th className="text-left font-semibold px-4 py-3">Perenang</th>
                   <th className="text-left font-semibold px-4 py-3">Keterangan</th>
                   <th className="text-right font-semibold px-4 py-3">Nominal</th>
-                  <th className="text-left font-semibold px-4 py-3">Jatuh Tempo</th>
+                  <th className="text-left font-semibold px-4 py-3">Batas Pembayaran</th>
                   <th className="text-left font-semibold px-4 py-3">Status</th>
                   <th className="text-right font-semibold px-4 py-3">Aksi</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {filtered.map((inv) => (
-                  <tr key={inv.id} className="hover:bg-slate-50/70">
-                    <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                      {inv.invoiceNumber}
-                    </td>
-                    <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{inv.memberName}</p>
-                      <p className="text-xs text-slate-500">
-                        <span className="font-mono">{inv.memberCode}</span> ·{' '}
-                        <span className={levelTextColor(inv.programLevel)}>{inv.programLevel}</span>
-                      </p>
-                    </td>
-                    <td className="px-4 py-3">
-                      <p className="text-slate-900 font-medium">{inv.title}</p>
-                      <p className="text-xs text-slate-500">
-                        {inv.category} · {inv.period}
-                        {inv.parentEmail ? ` · Wali: ${inv.parentEmail}` : ''}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
-                      {formatRupiah(inv.amount)}
-                    </td>
-                    <td className="px-4 py-3 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                      {formatDateID(inv.dueDate)}
-                    </td>
-                    <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
-                      <span className={statusTextColor(inv.status)}>{inv.status}</span>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center justify-end gap-1">
-                        {inv.status !== 'Lunas' && (
-                          <button
-                            type="button"
-                            onClick={() => handleMarkPaid(inv)}
-                            title="Verifikasi Lunas"
+                {filtered.map((inv) => {
+                  const effectiveStatus = getEffectiveInvoiceStatus(inv);
+                  const deadline = getGraceEndDate(inv.dueDate);
+                  return (
+                    <tr key={inv.id} className="hover:bg-slate-50/70">
+                      <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
+                        {inv.invoiceNumber}
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="font-semibold text-slate-900">{inv.memberName}</p>
+                        <p className="text-xs text-slate-500">
+                          <span className="font-mono">{inv.memberCode}</span> ·{' '}
+                          <span className={levelTextColor(inv.programLevel)}>{inv.programLevel}</span>
+                        </p>
+                      </td>
+                      <td className="px-4 py-3">
+                        <p className="text-slate-900 font-medium">{inv.title}</p>
+                        <p className="text-xs text-slate-500">
+                          {inv.category} · {inv.period}
+                          {inv.parentEmail ? ` · Wali: ${inv.parentEmail}` : ''}
+                        </p>
+                      </td>
+                      <td className="px-4 py-3 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                        {formatRupiah(inv.amount)}
+                      </td>
+                      <td className="px-4 py-3 text-xs text-slate-600 tabular-nums">
+                        {effectiveStatus === 'Lunas'
+                          ? `Lunas ${formatDateID(inv.paidDate || inv.dueDate)}`
+                          : `silakan dibayar paling lambat ${formatDateID(deadline || inv.dueDate)}`}
+                      </td>
+                      <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
+                        <span className={statusTextColor(effectiveStatus)}>{effectiveStatus}</span>
+                      </td>
+                      <td className="px-4 py-3">
+                        <div className="flex items-center justify-end gap-1">
+                          {effectiveStatus !== 'Lunas' && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkPaid(inv)}
+                              title="Verifikasi Lunas"
                             className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap"
                           >
                             <CheckCircle2 className="w-3.5 h-3.5" />
@@ -262,7 +339,8 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -286,14 +364,14 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
                   const id = e.target.value;
                   setMemberId(id);
                   const found = members.find((m) => m.id === id);
-                  if (found?.programLevel === 'Pemula') {
+                  if (found && isPackageLevel(found.programLevel)) {
                     setCategory('Paket Pertemuan');
-                    setTitle('Paket 8x Pertemuan Kelas Pemula');
+                    setTitle(`Paket 8x Pertemuan Kelas ${found.programLevel}`);
                     setAmount(450000);
                   } else {
                     setCategory('SPP Bulanan');
                     setTitle(`SPP Bulanan Kelas ${found?.programLevel || ''}`);
-                    setAmount(found?.programLevel === 'Atlet' ? 550000 : 400000);
+                    setAmount(SPP_MONTHLY_AMOUNT);
                   }
                 }}
                 className={inputClass}
@@ -367,7 +445,7 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
               />
             </div>
             <div>
-              <FieldLabel required>Jatuh Tempo</FieldLabel>
+              <FieldLabel required>Tanggal Rutin SPP (toleransi +5 hari)</FieldLabel>
               <input
                 type="date"
                 required

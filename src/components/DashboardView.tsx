@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ArrowRight,
   Database,
+  Download,
   Timer,
   Trophy,
   Users,
@@ -22,7 +23,9 @@ import {
   formatRupiah,
   PROGRAM_LEVELS,
   type Announcement,
+  type Attendance,
   type ClubMeta,
+  type CoachHonor,
   type Invoice,
   type Member,
   type PbRecord,
@@ -31,7 +34,13 @@ import {
   type SwimEvent,
 } from '../types/club';
 import { seedSampleClubData } from '../services/clubService';
-import { levelTextColor, primaryBtnClass, statusTextColor } from './UI';
+import {
+  exportAttendanceCsv,
+  exportCoachHonorsCsv,
+  exportInvoicesCsv,
+  exportMembersCsv,
+} from '../utils/exportCsv';
+import { levelTextColor, primaryBtnClass, secondaryBtnClass, statusTextColor } from './UI';
 
 interface DashboardViewProps {
   members: Member[];
@@ -42,6 +51,8 @@ interface DashboardViewProps {
   announcements: Announcement[];
   registrations: Registration[];
   clubMeta: ClubMeta | null;
+  attendance?: Attendance[];
+  coachHonors?: CoachHonor[];
   onNavigate: (view: string) => void;
   onRefreshData: () => Promise<void>;
 }
@@ -55,6 +66,8 @@ export function DashboardView({
   announcements,
   registrations,
   clubMeta,
+  attendance = [],
+  coachHonors = [],
   onNavigate,
   onRefreshData,
 }: DashboardViewProps) {
@@ -325,7 +338,7 @@ export function DashboardView({
                 <div key={inv.id} className="py-2.5 flex items-center justify-between gap-4">
                   <div className="min-w-0">
                     <p className="text-sm font-semibold text-slate-900 truncate">{inv.memberName}</p>
-                    <p className="text-xs text-slate-500 truncate">{inv.title} · Tempo {formatDateID(inv.dueDate)}</p>
+                    <p className="text-xs text-slate-500 truncate">{inv.title} · Batas {formatDateID(inv.dueDate)}</p>
                   </div>
                   <div className="text-right shrink-0">
                     <p className="text-xs font-mono font-semibold text-slate-900 tabular-nums">
@@ -347,6 +360,54 @@ export function DashboardView({
           )}
         </div>
       </div>
+
+      {/* Export Data (Excel/CSV) */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h2 className="text-base font-bold text-slate-900">Export Data ke Excel / CSV</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Unduh rekap data klub yang langsung rapi dibuka di Microsoft Excel atau Google Sheets.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={members.length === 0}
+            onClick={() => exportMembersCsv(members)}
+            className={secondaryBtnClass}
+          >
+            <Download className="w-4 h-4" />
+            Data Anggota
+          </button>
+          <button
+            type="button"
+            disabled={invoices.length === 0}
+            onClick={() => exportInvoicesCsv(invoices)}
+            className={secondaryBtnClass}
+          >
+            <Download className="w-4 h-4" />
+            Pembayaran SPP
+          </button>
+          <button
+            type="button"
+            disabled={attendance.length === 0}
+            onClick={() => exportAttendanceCsv(attendance)}
+            className={secondaryBtnClass}
+          >
+            <Download className="w-4 h-4" />
+            Absensi
+          </button>
+          <button
+            type="button"
+            disabled={coachHonors.length === 0}
+            onClick={() => exportCoachHonorsCsv(coachHonors)}
+            className={secondaryBtnClass}
+          >
+            <Download className="w-4 h-4" />
+            Honor Pelatih
+          </button>
+        </div>
+      </section>
     </div>
   );
 }
