@@ -249,6 +249,9 @@ export interface ClubMeta {
   poolAddress: string;
   googleMapsUrl?: string;
   whatsappNumber?: string;
+  heroTitle?: string;
+  heroDescription?: string;
+  heroImageUrl?: string;
   bankInfo: string;
   adminContact: string;
   seeded: boolean;
@@ -349,7 +352,6 @@ export const PROGRAM_LEVELS: ProgramLevel[] = [
   'Reguler',
   'Privat',
   'Privat Istimewa',
-  'Lanjutan',
   'Pra-Atlet',
   'Atlet',
 ];
@@ -495,6 +497,7 @@ export function formatMsToSwimTime(ms: number): string {
 }
 
 export function getNextLevel(current: ProgramLevel): ProgramLevel | null {
+  if (current === 'Lanjutan') return 'Pra-Atlet';
   const idx = PROGRAM_LEVELS.indexOf(current);
   if (idx < 0 || idx >= PROGRAM_LEVELS.length - 1) return null;
   return PROGRAM_LEVELS[idx + 1];
@@ -658,6 +661,13 @@ export function isSafeHttpUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function isSafeImageSrc(src: string): boolean {
+  const trimmed = (src || '').trim();
+  if (!trimmed) return false;
+  if (isSafeHttpUrl(trimmed)) return true;
+  return /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed);
 }
 
 function normalizeVideoInputUrl(rawUrl: string): string {

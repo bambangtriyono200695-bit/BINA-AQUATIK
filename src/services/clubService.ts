@@ -25,6 +25,7 @@ import {
   getMonthRoutineDate,
   isMonthlySppLevel,
   isPackageLevel,
+  isSafeImageSrc,
   makeHonorDocId,
   sanitizeMemberCode,
   SPP_LEAD_DAYS,
@@ -56,6 +57,30 @@ const PUBLIC_LIMIT = 200;
 export function makeId(prefix: string): string {
   const rand = Math.random().toString(36).slice(2, 8);
   return `${prefix}_${Date.now().toString(36)}_${rand}`;
+}
+
+export function formatFriendlyError(err: unknown, fallback: string): string {
+  const raw = err instanceof Error ? err.message : String(err || '');
+  let message = raw;
+  try {
+    const parsed = JSON.parse(raw) as { error?: string };
+    if (parsed && typeof parsed.error === 'string') {
+      message = parsed.error;
+    }
+  } catch {
+    // plain message
+  }
+  const lower = message.toLowerCase();
+  if (lower.includes('permission') || lower.includes('insufficient')) {
+    return `${fallback} (Izin akses ditolak server. Pastikan email akun Anda terdaftar aktif sebagai pelatih/admin lalu coba muat ulang halaman.)`;
+  }
+  if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
+    return `${fallback} (Koneksi internet terputus. Coba periksa jaringan lalu simpan kembali.)`;
+  }
+  if (lower.includes('index') || lower.includes('failed-precondition')) {
+    return `${fallback} (Data server sedang disiapkan. Silakan coba simpan ulang beberapa saat lagi.)`;
+  }
+  return message ? `${fallback}: ${message}` : fallback;
 }
 
 export async function checkIsAdminUser(uid: string): Promise<boolean> {
@@ -377,6 +402,25 @@ export async function fetchMemberPrivateContact(
   } catch {
     return null;
   }
+}
+
+export async function fetchAllMemberPrivateContacts(
+  memberIds: string[]
+): Promise<Record<string, MemberPrivateContact>> {
+  const map: Record<string, MemberPrivateContact> = {};
+  const chunkSize = 10;
+  for (let i = 0; i < memberIds.length; i += chunkSize) {
+    const slice = memberIds.slice(i, i + chunkSize);
+    const settled = await Promise.allSettled(
+      slice.map(async (id) => ({ id, contact: await fetchMemberPrivateContact(id) }))
+    );
+    for (const res of settled) {
+      if (res.status === 'fulfilled' && res.value.contact) {
+        map[res.value.id] = res.value.contact;
+      }
+    }
+  }
+  return map;
 }
 
 export async function fetchInvoices(options: {
@@ -933,7 +977,8 @@ export async function saveCoach(
   existingId?: string
 ): Promise<string> {
   const id = existingId || makeId('cch');
-  const photoUrl = clampStr(input.photoUrl || '', 500);
+  const rawPhoto = (input.photoUrl || '').trim();
+  const photoUrl = rawPhoto && isSafeImageSrc(rawPhoto) ? rawPhoto.slice(0, 200000) : '';
   const assignedLevels = input.assignedLevels ? input.assignedLevels.slice(0, 7) : [];
   const payload = {
     name: clampStr(input.name, 80),
@@ -956,6 +1001,22 @@ export async function saveCoach(
     return id;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `coaches/${id}`);
+  }
+}
+
+export async function updateCoachPhoto(
+  coachId: string,
+  photoUrl: string
+): Promise<void> {
+  const trimmed = (photoUrl || '').trim();
+  const safePhoto = trimmed && isSafeImageSrc(trimmed) ? trimmed.slice(0, 200000) : '';
+  try {
+    await updateDoc(doc(db, 'coaches', coachId), {
+      photoUrl: safePhoto,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `coaches/${coachId}`);
   }
 }
 
@@ -1313,12 +1374,18 @@ export async function ensureMonthlySppInvoices(
 export async function saveClubMeta(
   meta: Omit<ClubMeta, 'updatedAt'>
 ): Promise<void> {
+  const rawHero = (meta.heroImageUrl || '').trim();
+  const safeHeroImageUrl =
+    rawHero && isSafeImageSrc(rawHero) ? rawHero.slice(0, 350000) : '';
   try {
     await setDoc(doc(db, 'club_meta', 'main'), {
       clubName: clampStr(meta.clubName, 100),
       poolAddress: clampStr(meta.poolAddress, 200),
       googleMapsUrl: clampStr(meta.googleMapsUrl || '', 500),
       whatsappNumber: clampStr(meta.whatsappNumber || '', 30),
+      heroTitle: clampStr(meta.heroTitle || '', 160),
+      heroDescription: clampStr(meta.heroDescription || '', 500),
+      heroImageUrl: safeHeroImageUrl,
       bankInfo: clampStr(meta.bankInfo, 160),
       adminContact: clampStr(meta.adminContact, 100),
       seeded: Boolean(meta.seeded),
@@ -2054,11 +2121,44 @@ export async function syncCoachHonorsForDate(options: {
     }
   }
 
-  const attSnap = await getDocs(
-    query(collection(db, 'attendance'), where('sessionDate', '==', cleanDate), limit(300))
-  );
-  const rows = attSnap.docs
-    .map((d) => ({ id: d.id, ...(d.data() as Omit<Attendance, 'id'>) }))
+  // Always refresh the coach's own latest honorRates from Firestore so rule check matches
+  if (!options.isAdmin && filterEmail) {
+    const freshCoach = await checkIsCoachAccount(filterEmail);
+    if (freshCoach) {
+      accountMap.set(filterEmail, {
+        name: freshCoach.name,
+        honorRates: freshCoach.honorRates,
+      });
+    }
+  }
+
+  let attDocs: { id: string; data: Omit<Attendance, 'id'> }[] = [];
+  try {
+    const attSnap = await getDocs(
+      query(
+        collection(db, 'attendance'),
+        where('visibility', '==', 'public'),
+        where('sessionDate', '==', cleanDate),
+        limit(300)
+      )
+    );
+    attDocs = attSnap.docs.map((d) => ({ id: d.id, data: d.data() as Omit<Attendance, 'id'> }));
+  } catch {
+    // Fallback if composite index on (visibility, sessionDate) isn't built yet
+    const attSnap = await getDocs(
+      query(
+        collection(db, 'attendance'),
+        where('visibility', '==', 'public'),
+        limit(500)
+      )
+    );
+    attDocs = attSnap.docs
+      .map((d) => ({ id: d.id, data: d.data() as Omit<Attendance, 'id'> }))
+      .filter((row) => row.data.sessionDate === cleanDate);
+  }
+
+  const rows = attDocs
+    .map((d) => ({ id: d.id, ...d.data }))
     .filter((a) => {
       const email = (a.coachEmail || '').trim().toLowerCase();
       if (!email) return false;
@@ -2317,105 +2417,128 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
   fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
   isAdmin: boolean;
   filterCoachEmail?: string;
-}): Promise<{ savedCount: number; presentCount: number; syncedHonors: number; lockedHonors: number }> {
+}): Promise<{
+  savedCount: number;
+  presentCount: number;
+  syncedHonors: number;
+  lockedHonors: number;
+  honorError?: string;
+}> {
   const cleanDate = clampStr(input.sessionDate, 20);
   const slot: SessionSlot = input.sessionSlot || 'Sore';
   const presentCount = input.entries.filter((e) => e.status === 'Hadir').length;
 
-  const batch = writeBatch(db);
-  for (const entry of input.entries) {
-    const slotSuffix = slot.toLowerCase();
-    const attId = `att_${entry.member.id}_${cleanDate.replace(/[^0-9]/g, '')}_${slotSuffix}`.slice(0, 120);
-    const attRef = doc(db, 'attendance', attId);
-    let wasPresent = false;
-    let existed = false;
-    try {
-      const existingSnap = await getDoc(attRef);
-      if (existingSnap.exists()) {
-        existed = true;
-        wasPresent = existingSnap.data().status === 'Hadir';
+  // Chunk into small batches of 5 members so Firestore security rules never exceed
+  // per-batch exists()/get() document lookup limits for coaches.
+  const CHUNK_SIZE = 5;
+  for (let i = 0; i < input.entries.length; i += CHUNK_SIZE) {
+    const chunk = input.entries.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+
+    for (const entry of chunk) {
+      const slotSuffix = slot.toLowerCase();
+      const attId = `att_${entry.member.id}_${cleanDate.replace(/[^0-9]/g, '')}_${slotSuffix}`.slice(0, 120);
+      const attRef = doc(db, 'attendance', attId);
+      let wasPresent = false;
+      let existed = false;
+      try {
+        const existingSnap = await getDoc(attRef);
+        if (existingSnap.exists()) {
+          existed = true;
+          wasPresent = existingSnap.data().status === 'Hadir';
+        }
+      } catch {
+        existed = false;
       }
-    } catch {
-      existed = false;
+
+      const isPresent = entry.status === 'Hadir';
+      const delta =
+        entry.member.sessionQuota > 0
+          ? (isPresent ? 1 : 0) - (wasPresent ? 1 : 0)
+          : 0;
+      const nextUsed = Math.max(0, Math.min(1000, entry.member.sessionUsed + delta));
+      const sessionNum = entry.member.sessionQuota > 0 ? nextUsed : 0;
+      const cleanCoachEmail = clampStr((entry.coachEmail || '').toLowerCase(), 160);
+      const cleanCoachName = clampStr(entry.coachName || 'Pelatih', 80);
+
+      if (existed) {
+        batch.update(attRef, {
+          memberCode: sanitizeMemberCode(entry.member.memberCode),
+          memberName: clampStr(entry.member.fullName, 100),
+          programLevel: entry.member.programLevel,
+          sessionNumber: sessionNum,
+          totalSessions: entry.member.sessionQuota,
+          sessionDate: cleanDate,
+          sessionSlot: slot,
+          status: entry.status,
+          materialCovered: 'Absensi Harian',
+          coachName: cleanCoachName,
+          coachEmail: cleanCoachEmail,
+          notes: clampStr(entry.notes || '', 250),
+          visibility: 'public',
+        });
+      } else {
+        batch.set(attRef, {
+          memberId: entry.member.id,
+          memberCode: sanitizeMemberCode(entry.member.memberCode),
+          memberName: clampStr(entry.member.fullName, 100),
+          programLevel: entry.member.programLevel,
+          sessionNumber: sessionNum,
+          totalSessions: entry.member.sessionQuota,
+          sessionDate: cleanDate,
+          sessionSlot: slot,
+          status: entry.status,
+          materialCovered: 'Absensi Harian',
+          coachName: cleanCoachName,
+          coachEmail: cleanCoachEmail,
+          notes: clampStr(entry.notes || '', 250),
+          visibility: 'public',
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (delta !== 0) {
+        batch.update(doc(db, 'members', entry.member.id), {
+          sessionUsed: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
 
-    const isPresent = entry.status === 'Hadir';
-    const delta =
-      entry.member.sessionQuota > 0
-        ? (isPresent ? 1 : 0) - (wasPresent ? 1 : 0)
-        : 0;
-    const nextUsed = Math.max(0, Math.min(1000, entry.member.sessionUsed + delta));
-    const sessionNum = entry.member.sessionQuota > 0 ? nextUsed : 0;
-    const cleanCoachEmail = clampStr((entry.coachEmail || '').toLowerCase(), 160);
-    const cleanCoachName = clampStr(entry.coachName || 'Pelatih', 80);
-
-    if (existed) {
-      batch.update(attRef, {
-        memberCode: sanitizeMemberCode(entry.member.memberCode),
-        memberName: clampStr(entry.member.fullName, 100),
-        programLevel: entry.member.programLevel,
-        sessionNumber: sessionNum,
-        totalSessions: entry.member.sessionQuota,
-        sessionDate: cleanDate,
-        sessionSlot: slot,
-        status: entry.status,
-        materialCovered: 'Absensi Harian',
-        coachName: cleanCoachName,
-        coachEmail: cleanCoachEmail,
-        notes: clampStr(entry.notes || '', 250),
-        visibility: 'public',
-      });
-    } else {
-      batch.set(attRef, {
-        memberId: entry.member.id,
-        memberCode: sanitizeMemberCode(entry.member.memberCode),
-        memberName: clampStr(entry.member.fullName, 100),
-        programLevel: entry.member.programLevel,
-        sessionNumber: sessionNum,
-        totalSessions: entry.member.sessionQuota,
-        sessionDate: cleanDate,
-        sessionSlot: slot,
-        status: entry.status,
-        materialCovered: 'Absensi Harian',
-        coachName: cleanCoachName,
-        coachEmail: cleanCoachEmail,
-        notes: clampStr(entry.notes || '', 250),
-        visibility: 'public',
-        createdAt: serverTimestamp(),
-      });
-    }
-
-    if (delta !== 0) {
-      batch.update(doc(db, 'members', entry.member.id), {
-        sessionUsed: nextUsed,
-        updatedAt: serverTimestamp(),
-      });
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `daily_attendance_${cleanDate}_${slot}`);
     }
   }
 
   try {
-    await batch.commit();
+    const syncRes = await syncCoachHonorsForDate({
+      sessionDate: cleanDate,
+      coachAccounts: input.coachAccounts,
+      fallbackCoachAccount: input.fallbackCoachAccount,
+      filterCoachEmail: input.filterCoachEmail,
+      isAdmin: input.isAdmin,
+      knownSlotsToCheck: input.filterCoachEmail
+        ? [{ coachEmail: input.filterCoachEmail, sessionSlot: slot, programLevel: input.programLevel }]
+        : undefined,
+    });
+
+    return {
+      savedCount: input.entries.length,
+      presentCount,
+      syncedHonors: syncRes.synced,
+      lockedHonors: syncRes.locked,
+    };
   } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `daily_attendance_${cleanDate}_${slot}`);
+    return {
+      savedCount: input.entries.length,
+      presentCount,
+      syncedHonors: 0,
+      lockedHonors: 0,
+      honorError: formatFriendlyError(error, 'Honor otomatis belum tersinkron'),
+    };
   }
-
-  const syncRes = await syncCoachHonorsForDate({
-    sessionDate: cleanDate,
-    coachAccounts: input.coachAccounts,
-    fallbackCoachAccount: input.fallbackCoachAccount,
-    filterCoachEmail: input.filterCoachEmail,
-    isAdmin: input.isAdmin,
-    knownSlotsToCheck: input.filterCoachEmail
-      ? [{ coachEmail: input.filterCoachEmail, sessionSlot: slot, programLevel: input.programLevel }]
-      : undefined,
-  });
-
-  return {
-    savedCount: input.entries.length,
-    presentCount,
-    syncedHonors: syncRes.synced,
-    lockedHonors: syncRes.locked,
-  };
 }
 
 export async function markCoachHonorPaid(honorId: string): Promise<void> {

@@ -211,6 +211,42 @@ export function DashboardView({
         </div>
       </div>
 
+      {/* Total Peserta per Kelas */}
+      <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Total Peserta per Kelas</h2>
+            <p className="text-xs text-slate-500">Jumlah peserta yang sudah disetujui &amp; aktif (otomatis terhitung)</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigate('members')}
+            className="inline-flex items-center gap-1 text-xs font-semibold text-sky-700 hover:underline cursor-pointer self-start sm:self-auto"
+          >
+            Lihat Daftar <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {(['Reguler', 'Privat', 'Privat Istimewa', 'Pra-Atlet', 'Atlet'] as const).map((lvl) => {
+            const count = activeMembers.filter((m) => m.programLevel === lvl).length;
+            return (
+              <button
+                key={lvl}
+                type="button"
+                onClick={() => onNavigate('members')}
+                className="text-left p-4 rounded-xl border border-slate-200 bg-slate-50/60 hover:bg-sky-50 hover:border-sky-200 transition-colors cursor-pointer"
+              >
+                <p className={`text-xs font-semibold ${levelTextColor(lvl)}`}>{lvl}</p>
+                <p className="text-2xl font-bold text-slate-900 font-mono tabular-nums mt-1.5">
+                  {count}
+                </p>
+                <p className="text-[11px] text-slate-500 mt-0.5">peserta aktif</p>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Level Distribution Chart */}

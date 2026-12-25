@@ -20,6 +20,7 @@ import {
   type Coach,
   type Member,
   type MemberGender,
+  type MemberPrivateContact,
   type MemberStatus,
   type ProgramLevel,
 } from '../types/club';
@@ -31,6 +32,7 @@ import {
   saveMemberPrivateContact,
 } from '../services/clubService';
 import { exportMembersCsv } from '../utils/exportCsv';
+import { detectDuplicateMembers } from '../utils/duplicateCheck';
 import {
   EmptyState,
   FieldLabel,
@@ -46,6 +48,7 @@ import { WhatsAppReminderModal } from './WhatsAppReminderModal';
 interface MembersViewProps {
   members: Member[];
   coaches: Coach[];
+  memberContacts?: Record<string, MemberPrivateContact>;
   readOnly?: boolean;
   onRefreshData: () => Promise<void>;
 }
@@ -53,6 +56,7 @@ interface MembersViewProps {
 export function MembersView({
   members,
   coaches,
+  memberContacts = {},
   readOnly = false,
   onRefreshData,
 }: MembersViewProps) {
@@ -93,6 +97,11 @@ export function MembersView({
   const [contactBusy, setContactBusy] = useState(false);
 
   const [feedback, setFeedback] = useState<string | null>(null);
+
+  const duplicateMap = useMemo(
+    () => detectDuplicateMembers(members, memberContacts),
+    [members, memberContacts]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -243,8 +252,8 @@ export function MembersView({
           <h1 className="text-2xl font-bold text-slate-900">Data Anggota &amp; Atlet</h1>
           <p className="text-sm text-slate-500 mt-0.5">
             {readOnly
-              ? 'Daftar perenang kelas Pemula, Lanjutan, Pra-Atlet, hingga Skuad Atlet (akses lihat untuk pelatih).'
-              : 'Kelola perenang kelas Pemula, Lanjutan, Pra-Atlet, hingga Skuad Atlet serta kontak wali privat.'}
+              ? 'Daftar perenang kelas Pemula, Reguler, Privat, Privat Istimewa, Pra-Atlet, hingga Atlet (akses lihat untuk pelatih).'
+              : 'Kelola perenang kelas Pemula, Reguler, Privat, Privat Istimewa, Pra-Atlet, hingga Atlet serta kontak wali privat.'}
           </p>
         </div>
         {!readOnly && (
@@ -354,15 +363,27 @@ export function MembersView({
                 {filtered.map((m) => {
                   const nextLvl = getNextLevel(m.programLevel);
                   const rem = Math.max(0, m.sessionQuota - m.sessionUsed);
+                  const dup = duplicateMap.get(m.id);
                   return (
-                    <tr key={m.id} className="hover:bg-slate-50/70">
+                    <tr key={m.id} className={`hover:bg-slate-50/70 ${dup ? 'bg-amber-50/40' : ''}`}>
                       <td className="px-4 py-3 font-mono text-xs text-slate-700 tabular-nums whitespace-nowrap">
                         {m.memberCode}
                       </td>
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">{m.fullName}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold text-slate-900">{m.fullName}</p>
+                          {dup && (
+                            <span
+                              title={dup.reasons.join(' · ')}
+                              className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-300 rounded-md whitespace-nowrap"
+                            >
+                              Kemungkinan Dobel
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500">
                           {m.gender} · {getAgeGroup(m.birthYear)} · Gabung {formatDateID(m.joinDate)}
+                          {dup ? ` · ${dup.reasons.join(', ')}` : ''}
                         </p>
                       </td>
                       <td className="px-4 py-3">
@@ -569,6 +590,9 @@ export function MembersView({
                 {PROGRAM_LEVELS.map((l) => (
                   <option key={l} value={l}>{l}</option>
                 ))}
+                {editing?.programLevel === 'Lanjutan' && (
+                  <option value="Lanjutan">Lanjutan (Data Lama)</option>
+                )}
               </select>
             </div>
             <div>

@@ -28,6 +28,7 @@ import {
   checkIsAdminUser,
   checkIsCoachAccount,
   ensureMonthlySppInvoices,
+  fetchAllMemberPrivateContacts,
   fetchClubMeta,
   fetchCoachAccounts,
   fetchCoachHonors,
@@ -58,6 +59,7 @@ import type {
   GalleryVideo,
   Invoice,
   Member,
+  MemberPrivateContact,
   PbRecord,
   Registration,
   ReportCard,
@@ -123,6 +125,7 @@ function ClubApp() {
   const [coachAccounts, setCoachAccounts] = useState<CoachAccount[]>([]);
   const [invoices, setInvoices] = useState<Invoice[]>([]);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
+  const [memberContacts, setMemberContacts] = useState<Record<string, MemberPrivateContact>>({});
   const [clubMeta, setClubMeta] = useState<ClubMeta | null>(null);
 
   // Auth listener — never block UI or public data loading on profile upsert
@@ -255,6 +258,17 @@ function ClubApp() {
     if (!authReady) return;
     loadPrivateData();
   }, [authReady, loadPrivateData]);
+
+  // Load member private contacts strictly for Admin duplicate WA checking
+  useEffect(() => {
+    if (!authReady || !isAdmin || members.length === 0) {
+      if (!isAdmin) setMemberContacts({});
+      return;
+    }
+    fetchAllMemberPrivateContacts(members.map((m) => m.id))
+      .then((map) => setMemberContacts(map))
+      .catch(() => {});
+  }, [authReady, isAdmin, members]);
 
   // Idempotently ensure monthly Rp250.000 SPP invoices for active admin sessions
   const sppSyncKeyRef = useRef<string>('');
@@ -752,13 +766,19 @@ function ClubApp() {
               )}
 
               {activeView === 'schedules' && (isCoach || isAdmin) && (
-                <CoachSchedulesView schedules={schedules} />
+                <CoachSchedulesView
+                  schedules={schedules}
+                  coaches={coaches}
+                  coachName={coachAccount?.name || currentUser?.displayName || ''}
+                  onRefreshData={loadAllData}
+                />
               )}
 
               {activeView === 'members' && (isAdmin || isCoach) && (
                 <MembersView
                   members={members}
                   coaches={coaches}
+                  memberContacts={isAdmin ? memberContacts : {}}
                   readOnly={isCoachOnly}
                   onRefreshData={loadAllData}
                 />
@@ -829,6 +849,7 @@ function ClubApp() {
               {activeView === 'club' && isAdmin && (
                 <ClubInfoView
                   members={members}
+                  memberContacts={memberContacts}
                   schedules={schedules}
                   events={events}
                   announcements={announcements}

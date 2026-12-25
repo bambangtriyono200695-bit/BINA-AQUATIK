@@ -454,7 +454,7 @@ service cloud.firestore {
         isStr(data.specialization, 2, 120) &&
         data.experienceYears is number && data.experienceYears >= 0 && data.experienceYears <= 60 &&
         isStr(data.bio, 0, 300) &&
-        (!('photoUrl' in data) || isStr(data.photoUrl, 0, 500)) &&
+        (!('photoUrl' in data) || isSafeImageValue(data.photoUrl, 200000)) &&
         (!('assignedLevels' in data) || (data.assignedLevels is list && data.assignedLevels.size() <= 7)) &&
         data.visibility == 'public' &&
         data.updatedAt is timestamp;
@@ -512,17 +512,30 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isSafeImageValue(val, maxLen) {
+      return isStr(val, 0, maxLen) && (
+        val == '' ||
+        val.matches('^https?://.*') ||
+        val.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+      );
+    }
+
     function isValidClubMeta(data) {
       return data.keys().hasAll([
           'clubName', 'poolAddress', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'clubName', 'poolAddress', 'googleMapsUrl', 'whatsappNumber', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+          'clubName', 'poolAddress', 'googleMapsUrl', 'whatsappNumber',
+          'heroTitle', 'heroDescription', 'heroImageUrl',
+          'bankInfo', 'adminContact', 'seeded', 'updatedAt'
         ]) &&
         isStr(data.clubName, 2, 100) &&
         isStr(data.poolAddress, 0, 200) &&
         (!('googleMapsUrl' in data) || isStr(data.googleMapsUrl, 0, 500)) &&
         (!('whatsappNumber' in data) || isStr(data.whatsappNumber, 0, 30)) &&
+        (!('heroTitle' in data) || isStr(data.heroTitle, 0, 160)) &&
+        (!('heroDescription' in data) || isStr(data.heroDescription, 0, 500)) &&
+        (!('heroImageUrl' in data) || isSafeImageValue(data.heroImageUrl, 350000)) &&
         isStr(data.bankInfo, 0, 160) &&
         isStr(data.adminContact, 0, 100) &&
         data.seeded is bool &&
@@ -709,10 +722,15 @@ service cloud.firestore {
       allow get: if isValidId(coachId) && (existing().visibility == 'public' || isAdmin());
       allow list: if existing().visibility == 'public' || isAdmin();
       allow create: if isValidId(coachId) && isAdmin() && isValidCoach(incoming()) && incoming().updatedAt == request.time;
-      allow update: if isValidId(coachId) && isAdmin() && isValidCoach(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
-        'name', 'role', 'license', 'specialization', 'experienceYears',
-        'bio', 'photoUrl', 'assignedLevels', 'visibility', 'updatedAt'
-      ]);
+      allow update: if isValidId(coachId) && isValidCoach(incoming()) && incoming().updatedAt == request.time && (
+        (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'role', 'license', 'specialization', 'experienceYears',
+          'bio', 'photoUrl', 'assignedLevels', 'visibility', 'updatedAt'
+        ])) ||
+        (isCoach() && incoming().diff(existing()).affectedKeys().hasOnly([
+          'photoUrl', 'updatedAt'
+        ]))
+      );
       allow delete: if isValidId(coachId) && isAdmin();
     }
 
@@ -733,7 +751,9 @@ service cloud.firestore {
       allow get: if isValidId(docId);
       allow create: if isValidId(docId) && isAdmin() && isValidClubMeta(incoming()) && incoming().updatedAt == request.time;
       allow update: if isValidId(docId) && isAdmin() && isValidClubMeta(incoming()) && incoming().updatedAt == request.time && incoming().diff(existing()).affectedKeys().hasOnly([
-        'clubName', 'poolAddress', 'googleMapsUrl', 'whatsappNumber', 'bankInfo', 'adminContact', 'seeded', 'updatedAt'
+        'clubName', 'poolAddress', 'googleMapsUrl', 'whatsappNumber',
+        'heroTitle', 'heroDescription', 'heroImageUrl',
+        'bankInfo', 'adminContact', 'seeded', 'updatedAt'
       ]);
       allow delete: if isValidId(docId) && isAdmin();
     }

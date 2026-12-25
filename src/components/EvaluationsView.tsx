@@ -100,7 +100,7 @@ export function EvaluationsView({
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Evaluasi &amp; Kenaikan Kelas</h1>
           <p className="text-sm text-slate-500 mt-0.5">
-            Buat rapor penilaian berkala dari pelatih untuk menentukan kesiapan naik kelas (Pemula → Lanjutan → Pra-Atlet → Atlet).
+            Buat rapor penilaian berkala dari pelatih untuk menentukan kesiapan naik kelas (Pemula → Reguler → Pra-Atlet → Atlet).
           </p>
         </div>
         <button

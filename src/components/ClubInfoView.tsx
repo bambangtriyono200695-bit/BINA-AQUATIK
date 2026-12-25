@@ -1,18 +1,22 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   ExternalLink,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
+  Upload,
   Video,
   X,
 } from 'lucide-react';
 import {
+  CLUB_IMAGES,
   COURSES,
   formatDateID,
   formatRupiah,
   isSafeHttpUrl,
+  isSafeImageSrc,
   isTikTokShortUrl,
   parseVideoEmbed,
   PROGRAM_LEVELS,
@@ -25,11 +29,14 @@ import {
   type FeePackage,
   type GalleryVideo,
   type Member,
+  type MemberPrivateContact,
   type ProgramLevel,
   type Registration,
   type Schedule,
   type SwimEvent,
 } from '../types/club';
+import { detectDuplicateRegistrations } from '../utils/duplicateCheck';
+import { compressImageFile } from '../utils/imageUpload';
 import {
   approveNewMemberRegistration,
   deleteAnnouncement,
@@ -60,6 +67,7 @@ import {
 
 interface ClubInfoViewProps {
   members: Member[];
+  memberContacts?: Record<string, MemberPrivateContact>;
   schedules: Schedule[];
   events: SwimEvent[];
   announcements: Announcement[];
@@ -83,6 +91,7 @@ type ClubSubTab =
 
 export function ClubInfoView({
   members,
+  memberContacts = {},
   schedules,
   events,
   announcements,
@@ -96,6 +105,10 @@ export function ClubInfoView({
   const [subTab, setSubTab] = useState<ClubSubTab>('jadwal');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [approvingId, setApprovingId] = useState<string | null>(null);
+  const regDuplicateMap = React.useMemo(
+    () => detectDuplicateRegistrations(registrations, members, memberContacts),
+    [registrations, members, memberContacts]
+  );
 
   // Schedule Modal (Add / Edit)
   const [schOpen, setSchOpen] = useState(false);
@@ -152,6 +165,10 @@ export function ClubInfoView({
   const [cchYears, setCchYears] = useState(3);
   const [cchBio, setCchBio] = useState('');
   const [cchPhotoUrl, setCchPhotoUrl] = useState('');
+  const [cchPhotoCompressing, setCchPhotoCompressing] = useState(false);
+  const [cchPhotoSizeKb, setCchPhotoSizeKb] = useState<number | null>(null);
+  const [cchPhotoError, setCchPhotoError] = useState<string | null>(null);
+  const cchFileInputRef = useRef<HTMLInputElement | null>(null);
   const [cchAssignedLevels, setCchAssignedLevels] = useState<ProgramLevel[]>([]);
 
   // Gallery Video Form
@@ -168,6 +185,16 @@ export function ClubInfoView({
   const [bankInfo, setBankInfo] = useState(clubMeta?.bankInfo || '');
   const [adminContact, setAdminContact] = useState(clubMeta?.adminContact || '');
 
+  // Homepage Hero Editor State
+  const [heroTitle, setHeroTitle] = useState(clubMeta?.heroTitle || '');
+  const [heroDescription, setHeroDescription] = useState(clubMeta?.heroDescription || '');
+  const [heroImageUrl, setHeroImageUrl] = useState(clubMeta?.heroImageUrl || '');
+  const [heroCompressing, setHeroCompressing] = useState(false);
+  const [heroSizeKb, setHeroSizeKb] = useState<number | null>(null);
+  const [heroError, setHeroError] = useState<string | null>(null);
+  const [heroSaving, setHeroSaving] = useState(false);
+  const heroFileInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (!clubMeta) return;
     setClubName(clubMeta.clubName || 'Bina Aquatik SC');
@@ -176,6 +203,11 @@ export function ClubInfoView({
     setWhatsappNumber(clubMeta.whatsappNumber || '');
     setBankInfo(clubMeta.bankInfo || '');
     setAdminContact(clubMeta.adminContact || '');
+    setHeroTitle(clubMeta.heroTitle || '');
+    setHeroDescription(clubMeta.heroDescription || '');
+    setHeroImageUrl(clubMeta.heroImageUrl || '');
+    setHeroSizeKb(null);
+    setHeroError(null);
   }, [clubMeta]);
 
   // Grant Staff Role
@@ -265,6 +297,8 @@ export function ClubInfoView({
     setCchYears(3);
     setCchBio('');
     setCchPhotoUrl('');
+    setCchPhotoSizeKb(null);
+    setCchPhotoError(null);
     setCchAssignedLevels([]);
     setCchOpen(true);
   };
@@ -278,6 +312,8 @@ export function ClubInfoView({
     setCchYears(c.experienceYears);
     setCchBio(c.bio);
     setCchPhotoUrl(c.photoUrl || '');
+    setCchPhotoSizeKb(null);
+    setCchPhotoError(null);
     setCchAssignedLevels(c.assignedLevels ? [...c.assignedLevels] : []);
     setCchOpen(true);
   };
@@ -614,7 +650,7 @@ export function ClubInfoView({
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {coaches.map((c) => {
-              const hasPhoto = Boolean(c.photoUrl && isSafeHttpUrl(c.photoUrl));
+              const hasPhoto = Boolean(c.photoUrl && isSafeImageSrc(c.photoUrl));
               const initials = c.name
                 .replace(/^coach\s+/i, '')
                 .split(/\s+/)
@@ -821,18 +857,31 @@ export function ClubInfoView({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {registrations.map((r) => (
-                    <tr key={r.id}>
+                  {registrations.map((r) => {
+                    const dup = regDuplicateMap.get(r.id);
+                    return (
+                    <tr key={r.id} className={dup ? 'bg-amber-50/40' : undefined}>
                       <td className="px-4 py-3 text-xs font-semibold text-slate-800 whitespace-nowrap">
                         {r.requestType}
                         {r.eventTitle && <p className="font-normal text-slate-500">{r.eventTitle}</p>}
                       </td>
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">{r.swimmerName}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="font-semibold text-slate-900">{r.swimmerName}</p>
+                          {dup && (
+                            <span
+                              title={dup.reasons.join(' · ')}
+                              className="inline-flex items-center px-2 py-0.5 text-[10px] font-semibold bg-amber-100 text-amber-900 border border-amber-300 rounded-md whitespace-nowrap"
+                            >
+                              Kemungkinan Dobel
+                            </span>
+                          )}
+                        </div>
                         <p className="text-xs text-slate-500">
                           {r.programLevel}
                           {r.memberCode ? ` · ${r.memberCode}` : ''}
                           {r.birthDate ? ` · Lahir ${formatDateID(r.birthDate)}` : ''}
+                          {dup ? ` · ${dup.reasons.join(', ')}` : ''}
                         </p>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-600">
@@ -903,7 +952,8 @@ export function ClubInfoView({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -914,6 +964,163 @@ export function ClubInfoView({
       {/* PENGATURAN KLUB & ADMIN */}
       {subTab === 'pengaturan' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Edit Tampilan Beranda */}
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (heroCompressing) return;
+              setHeroSaving(true);
+              setHeroError(null);
+              try {
+                await saveClubMeta({
+                  clubName: clubName || clubMeta?.clubName || 'Bina Aquatik SC',
+                  poolAddress,
+                  googleMapsUrl,
+                  whatsappNumber,
+                  heroTitle: heroTitle.trim(),
+                  heroDescription: heroDescription.trim(),
+                  heroImageUrl: heroImageUrl.trim(),
+                  bankInfo,
+                  adminContact,
+                  seeded: Boolean(clubMeta?.seeded),
+                });
+                setFeedback('Tampilan beranda berhasil diperbarui dan langsung tampil untuk semua pengunjung.');
+                await onRefreshData();
+              } catch (err) {
+                setHeroError(
+                  err instanceof Error ? err.message : 'Gagal menyimpan tampilan beranda.'
+                );
+              } finally {
+                setHeroSaving(false);
+              }
+            }}
+            className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-6 space-y-5"
+          >
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Tampilan Beranda (Judul, Sambutan &amp; Foto)</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Perubahan langsung tampil di halaman utama untuk semua pengunjung setelah disimpan. Kosongkan isian jika ingin memakai tampilan bawaan.
+                </p>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <div>
+                  <FieldLabel>Judul Beranda</FieldLabel>
+                  <input
+                    value={heroTitle}
+                    onChange={(e) => setHeroTitle(e.target.value)}
+                    maxLength={160}
+                    placeholder="Pantau Perkembangan Renang Anak dari Pemula hingga Atlet"
+                    className={inputClass}
+                  />
+                </div>
+                <div>
+                  <FieldLabel>Tulisan Sambutan / Deskripsi</FieldLabel>
+                  <textarea
+                    rows={4}
+                    value={heroDescription}
+                    onChange={(e) => setHeroDescription(e.target.value)}
+                    maxLength={500}
+                    placeholder="Akses online setiap saat untuk memeriksa catatan Personal Best (PB) tiap event, sisa pertemuan kelas Pemula, rapor evaluasi pelatih, jadwal kolam, dan kalender kejuaraan."
+                    className={inputClass}
+                  />
+                  <p className="text-[11px] text-slate-400 mt-1 text-right">
+                    {heroDescription.length}/500 karakter
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={heroSaving || heroCompressing}
+                    className={`${primaryBtnClass} disabled:opacity-50`}
+                  >
+                    {heroSaving ? 'Menyimpan...' : 'Simpan Tampilan Beranda'}
+                  </button>
+                </div>
+                {heroError && (
+                  <p className="text-xs text-rose-700 font-medium">{heroError}</p>
+                )}
+              </div>
+
+              <div className="lg:col-span-5 space-y-3">
+                <FieldLabel>Foto / Gambar Beranda</FieldLabel>
+                <div className="relative rounded-xl overflow-hidden border border-slate-200 bg-slate-100 aspect-[16/10]">
+                  <img
+                    src={heroImageUrl && isSafeImageSrc(heroImageUrl) ? heroImageUrl : CLUB_IMAGES.hero}
+                    alt="Pratinjau foto beranda"
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                  />
+                  {!heroImageUrl && (
+                    <span className="absolute top-2 left-2 px-2 py-0.5 text-[10px] font-semibold bg-slate-900/70 text-white rounded">
+                      Foto bawaan
+                    </span>
+                  )}
+                </div>
+                <input
+                  ref={heroFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setHeroError(null);
+                    setHeroCompressing(true);
+                    try {
+                      const compressed = await compressImageFile(file, {
+                        maxDim: 960,
+                        maxChars: 320000,
+                        initialQuality: 0.78,
+                      });
+                      setHeroImageUrl(compressed.dataUrl);
+                      setHeroSizeKb(compressed.sizeKb);
+                    } catch (err) {
+                      setHeroError(
+                        err instanceof Error ? err.message : 'Gagal memproses gambar.'
+                      );
+                    } finally {
+                      setHeroCompressing(false);
+                    }
+                  }}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={heroCompressing}
+                    onClick={() => heroFileInputRef.current?.click()}
+                    className={`${secondaryBtnClass} disabled:opacity-50`}
+                  >
+                    <Upload className="w-4 h-4" />
+                    {heroCompressing ? 'Mengompres...' : 'Upload Foto Beranda'}
+                  </button>
+                  {heroImageUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHeroImageUrl('');
+                        setHeroSizeKb(null);
+                        setHeroError(null);
+                      }}
+                      className={secondaryBtnClass}
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Pakai Foto Bawaan
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Pilih foto JPG, PNG, atau WebP dari HP/laptop. Foto dikompres otomatis supaya ringan dan tetap gratis.
+                  {heroSizeKb ? ` (Ukuran hasil kompres: ~${heroSizeKb} KB)` : ''}
+                </p>
+              </div>
+            </div>
+          </form>
+
           <form
             onSubmit={async (e) => {
               e.preventDefault();
@@ -922,6 +1129,9 @@ export function ClubInfoView({
                 poolAddress,
                 googleMapsUrl,
                 whatsappNumber,
+                heroTitle: heroTitle.trim(),
+                heroDescription: heroDescription.trim(),
+                heroImageUrl: heroImageUrl.trim(),
                 bankInfo,
                 adminContact,
                 seeded: Boolean(clubMeta?.seeded),
@@ -1339,6 +1549,8 @@ export function ClubInfoView({
             setCchName('');
             setCchBio('');
             setCchPhotoUrl('');
+            setCchPhotoSizeKb(null);
+            setCchPhotoError(null);
             setCchAssignedLevels([]);
             setFeedback('Profil pelatih berhasil disimpan.');
             await onRefreshData();
@@ -1370,23 +1582,87 @@ export function ClubInfoView({
             <input required value={cchSpec} onChange={(e) => setCchSpec(e.target.value)} className={inputClass} />
           </div>
           <div>
-            <FieldLabel>URL Foto Pelatih (opsional)</FieldLabel>
-            <div className="flex items-center gap-3">
-              <input
-                type="url"
-                value={cchPhotoUrl}
-                onChange={(e) => setCchPhotoUrl(e.target.value)}
-                placeholder="https://..."
-                className={inputClass}
-              />
-              {cchPhotoUrl && isSafeHttpUrl(cchPhotoUrl) && (
+            <FieldLabel>Foto Pelatih (opsional)</FieldLabel>
+            <div className="flex flex-wrap items-center gap-4">
+              {cchPhotoUrl && isSafeImageSrc(cchPhotoUrl) ? (
                 <img
                   src={cchPhotoUrl}
-                  alt="Preview"
+                  alt="Preview foto pelatih"
                   referrerPolicy="no-referrer"
-                  className="w-10 h-10 rounded-full object-cover border border-slate-200 shrink-0"
+                  className="w-16 h-16 rounded-full object-cover border border-slate-200 shrink-0"
                 />
+              ) : (
+                <div className="w-16 h-16 rounded-full bg-sky-100 text-sky-800 font-bold text-base flex items-center justify-center shrink-0">
+                  {(cchName || 'C')
+                    .replace(/^coach\s+/i, '')
+                    .split(/\s+/)
+                    .slice(0, 2)
+                    .map((w) => w[0]?.toUpperCase() || '')
+                    .join('') || 'C'}
+                </div>
               )}
+              <div className="flex-1 min-w-[200px] space-y-2">
+                <input
+                  ref={cchFileInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!file) return;
+                    setCchPhotoError(null);
+                    setCchPhotoCompressing(true);
+                    try {
+                      const compressed = await compressImageFile(file, {
+                        maxDim: 360,
+                        maxChars: 180000,
+                        initialQuality: 0.78,
+                      });
+                      setCchPhotoUrl(compressed.dataUrl);
+                      setCchPhotoSizeKb(compressed.sizeKb);
+                    } catch (err) {
+                      setCchPhotoError(
+                        err instanceof Error ? err.message : 'Gagal memproses foto.'
+                      );
+                    } finally {
+                      setCchPhotoCompressing(false);
+                    }
+                  }}
+                />
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={cchPhotoCompressing}
+                    onClick={() => cchFileInputRef.current?.click()}
+                    className={`${secondaryBtnClass} disabled:opacity-50`}
+                  >
+                    <Upload className="w-4 h-4" />
+                    {cchPhotoCompressing ? 'Mengompres...' : 'Upload Foto'}
+                  </button>
+                  {cchPhotoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCchPhotoUrl('');
+                        setCchPhotoSizeKb(null);
+                        setCchPhotoError(null);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      Hapus Foto
+                    </button>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500">
+                  Pilih foto JPG, PNG, atau WebP dari HP/laptop. Gambar dikompres otomatis agar ringan.
+                  {cchPhotoSizeKb ? ` (~${cchPhotoSizeKb} KB)` : ''}
+                </p>
+                {cchPhotoError && (
+                  <p className="text-[11px] text-rose-700 font-medium">{cchPhotoError}</p>
+                )}
+              </div>
             </div>
           </div>
           <div>
@@ -1425,7 +1701,7 @@ export function ClubInfoView({
           </div>
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setCchOpen(false)} className={secondaryBtnClass}>Batal</button>
-            <button type="submit" className={primaryBtnClass}>Simpan Pelatih</button>
+            <button type="submit" disabled={cchPhotoCompressing} className={`${primaryBtnClass} disabled:opacity-50`}>Simpan Pelatih</button>
           </div>
         </form>
       </Modal>

@@ -8,7 +8,9 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Search,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   ATTENDANCE_STATUSES,
@@ -33,6 +35,7 @@ import {
 import {
   deleteAttendanceRecord,
   extendMemberSessionQuota,
+  formatFriendlyError,
   logAttendanceWithQuotaUpdate,
   saveDailyBatchAttendanceAndHonor,
   syncCoachHonorsForDate,
@@ -84,13 +87,14 @@ export function AttendanceView({
 }: AttendanceViewProps) {
   const allowedLevels = useMemo<ProgramLevel[]>(() => {
     if (isCoachOnly && assignedLevels && assignedLevels.length > 0) {
-      return assignedLevels;
+      const filtered = assignedLevels.filter((lvl) => lvl !== 'Lanjutan');
+      return filtered.length > 0 ? filtered : [...PROGRAM_LEVELS];
     }
     return [...PROGRAM_LEVELS];
   }, [isCoachOnly, assignedLevels]);
 
   const hasRestrictedLevels = Boolean(
-    isCoachOnly && assignedLevels && assignedLevels.length > 0
+    isCoachOnly && assignedLevels && assignedLevels.filter((lvl) => lvl !== 'Lanjutan').length > 0
   );
 
   // Build coach selector options
@@ -153,6 +157,7 @@ export function AttendanceView({
   const [coachValMap, setCoachValMap] = useState<Record<string, string>>({});
   const [noteMap, setNoteMap] = useState<Record<string, string>>({});
   const [batchBusy, setBatchBusy] = useState(false);
+  const [memberSearch, setMemberSearch] = useState('');
 
   const [levelFilter, setLevelFilter] = useState<'Semua' | ProgramLevel>('Semua');
   const [modalOpen, setModalOpen] = useState(false);
@@ -175,7 +180,12 @@ export function AttendanceView({
   const [editNotes, setEditNotes] = useState('');
   const [editBusy, setEditBusy] = useState(false);
 
-  const [feedback, setFeedback] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<{
+    type: 'success' | 'error' | 'warning';
+    text: string;
+  } | null>(null);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
   const [reminderMember, setReminderMember] = useState<Member | null>(null);
 
   useEffect(() => {
@@ -199,6 +209,17 @@ export function AttendanceView({
       ),
     [scopedMembers, batchLevel]
   );
+
+  const visibleBatchMembers = useMemo(() => {
+    const q = memberSearch.trim().toLowerCase();
+    if (!q) return batchMembers;
+    return batchMembers.filter(
+      (m) =>
+        m.fullName.toLowerCase().includes(q) ||
+        m.nickname.toLowerCase().includes(q) ||
+        m.memberCode.toLowerCase().includes(q)
+    );
+  }, [batchMembers, memberSearch]);
 
   // Pre-fill status, coach, and notes from existing attendance on the selected date & slot
   useEffect(() => {
@@ -296,21 +317,29 @@ export function AttendanceView({
       });
 
       let honorNote = '';
-      if (res.syncedHonors > 0) {
-        honorNote = ' Honor pelatih otomatis disinkronkan tanpa dobel.';
+      if (res.honorError) {
+        setFeedback({
+          type: 'warning',
+          text: `Absensi berhasil disimpan (${res.presentCount}/${res.savedCount} hadir), namun ${res.honorError}`,
+        });
+      } else {
+        if (res.syncedHonors > 0) {
+          honorNote = ' Honor pelatih otomatis tercatat sesuai tarif.';
+        }
+        if (res.lockedHonors > 0) {
+          honorNote += ' Sebagian honor sesi sudah dibayar sehingga tidak diubah.';
+        }
+        setFeedback({
+          type: 'success',
+          text: `Absensi berhasil disimpan! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount}/${res.savedCount} hadir.${honorNote}`,
+        });
       }
-      if (res.lockedHonors > 0) {
-        honorNote += ' Sebagian honor sesi sudah dibayar sehingga tidak diubah.';
-      }
-
-      setFeedback(
-        `Absensi ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}) tersimpan: ${res.presentCount}/${res.savedCount} hadir.${honorNote}`
-      );
       await onRefreshData();
     } catch (err) {
-      setFeedback(
-        err instanceof Error ? err.message : 'Gagal menyimpan absensi harian.'
-      );
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Gagal menyimpan absensi'),
+      });
     } finally {
       setBatchBusy(false);
     }
@@ -339,6 +368,7 @@ export function AttendanceView({
     setStatus('Hadir');
     setSingleCoachVal(defaultCoachOption.value);
     setNotes('');
+    setModalError(null);
     setModalOpen(true);
   };
 
@@ -346,6 +376,7 @@ export function AttendanceView({
     e.preventDefault();
     if (!selectedMember) return;
     setBusy(true);
+    setModalError(null);
     setFeedback(null);
     try {
       const chosen = resolveCoachOption(singleCoachVal);
@@ -378,25 +409,40 @@ export function AttendanceView({
         newUsed
       );
 
+      let honorWarning = '';
       if (chosen.email) {
-        await syncCoachHonorsForDate({
-          sessionDate,
-          coachAccounts,
-          fallbackCoachAccount,
-          filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
-          isAdmin: !isCoachOnly,
-        });
+        try {
+          await syncCoachHonorsForDate({
+            sessionDate,
+            coachAccounts,
+            fallbackCoachAccount,
+            filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
+            isAdmin: !isCoachOnly,
+          });
+        } catch (honorErr) {
+          honorWarning = formatFriendlyError(honorErr, 'Honor otomatis belum tersinkron');
+        }
       }
 
       setModalOpen(false);
-      setFeedback(
-        shouldConsume
-          ? `Absensi tersimpan. Pertemuan ${selectedMember.fullName} menjadi ${newUsed}/${selectedMember.sessionQuota}. Honor disinkronkan.`
-          : `Absensi ${selectedMember.fullName} berhasil dicatat.`
-      );
+      if (honorWarning) {
+        setFeedback({
+          type: 'warning',
+          text: `Absensi berhasil disimpan (${selectedMember.fullName}), namun ${honorWarning}`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          text: shouldConsume
+            ? `Absensi berhasil disimpan. Pertemuan ${selectedMember.fullName} menjadi ${newUsed}/${selectedMember.sessionQuota}. Honor otomatis tercatat.`
+            : `Absensi berhasil disimpan untuk ${selectedMember.fullName}.`,
+        });
+      }
       await onRefreshData();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Gagal menyimpan absensi.');
+      const msg = formatFriendlyError(err, 'Gagal menyimpan absensi');
+      setModalError(msg);
+      setFeedback({ type: 'error', text: msg });
     } finally {
       setBusy(false);
     }
@@ -415,12 +461,14 @@ export function AttendanceView({
     );
     setEditCoachVal((matchByEmail || matchByName || defaultCoachOption).value);
     setEditNotes(att.notes || '');
+    setEditError(null);
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingAtt) return;
     setEditBusy(true);
+    setEditError(null);
     setFeedback(null);
     try {
       const chosen = resolveCoachOption(editCoachVal);
@@ -456,34 +504,57 @@ export function AttendanceView({
       });
 
       setEditingAtt(null);
-      setFeedback(
-        `Absensi ${editingAtt.memberName} (${formatDateID(editingAtt.sessionDate)}) diperbarui & honor otomatis disesuaikan.`
-      );
+      setFeedback({
+        type: 'success',
+        text: `Absensi berhasil diperbarui (${editingAtt.memberName} · ${formatDateID(editingAtt.sessionDate)}) & honor otomatis disesuaikan.`,
+      });
       await onRefreshData();
     } catch (err) {
-      setFeedback(err instanceof Error ? err.message : 'Gagal memperbarui absensi.');
+      const msg = formatFriendlyError(err, 'Gagal memperbarui absensi');
+      setEditError(msg);
+      setFeedback({ type: 'error', text: msg });
     } finally {
       setEditBusy(false);
     }
   };
 
   const handleExtend = async (m: Member, addSessions: number) => {
-    await extendMemberSessionQuota(m.id, m.sessionQuota, addSessions);
-    setFeedback(`Kuota pertemuan ${m.fullName} ditambah +${addSessions} sesi.`);
-    await onRefreshData();
+    try {
+      await extendMemberSessionQuota(m.id, m.sessionQuota, addSessions);
+      setFeedback({
+        type: 'success',
+        text: `Kuota pertemuan ${m.fullName} ditambah +${addSessions} sesi.`,
+      });
+      await onRefreshData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Gagal menambah kuota pertemuan'),
+      });
+    }
   };
 
   const handleDelete = async (att: Attendance) => {
     if (!confirm(`Hapus catatan absensi ${att.memberName} (${formatDateID(att.sessionDate)})?`)) return;
-    const member = members.find((m) => m.id === att.memberId);
-    await deleteAttendanceRecord(att.id, { existing: att, member });
-    await syncCoachHonorsForDate({
-      sessionDate: att.sessionDate,
-      coachAccounts,
-      isAdmin: true,
-    });
-    setFeedback(`Absensi ${att.memberName} dihapus & honor otomatis diperbarui.`);
-    await onRefreshData();
+    try {
+      const member = members.find((m) => m.id === att.memberId);
+      await deleteAttendanceRecord(att.id, { existing: att, member });
+      await syncCoachHonorsForDate({
+        sessionDate: att.sessionDate,
+        coachAccounts,
+        isAdmin: true,
+      });
+      setFeedback({
+        type: 'success',
+        text: `Absensi ${att.memberName} dihapus & honor otomatis diperbarui.`,
+      });
+      await onRefreshData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Gagal menghapus absensi'),
+      });
+    }
   };
 
   return (
@@ -522,8 +593,17 @@ export function AttendanceView({
       </div>
 
       {feedback && (
-        <div className="p-3 bg-sky-50 border border-sky-200 rounded-lg text-xs font-medium text-sky-900">
-          {feedback}
+        <div
+          role="status"
+          className={`p-3 border rounded-lg text-xs font-medium ${
+            feedback.type === 'success'
+              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+              : feedback.type === 'warning'
+                ? 'bg-amber-50 border-amber-200 text-amber-900'
+                : 'bg-rose-50 border-rose-200 text-rose-900'
+          }`}
+        >
+          {feedback.text}
         </div>
       )}
 
@@ -603,11 +683,33 @@ export function AttendanceView({
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-semibold text-slate-700 tabular-nums">
-                Hadir: <span className="text-emerald-700">{presentCount}</span> / {batchMembers.length} anak
-              </span>
-              <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
+              <div className="relative flex-1 max-w-sm">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={memberSearch}
+                  onChange={(e) => setMemberSearch(e.target.value)}
+                  placeholder="Cari nama anak..."
+                  aria-label="Cari nama anak di absensi"
+                  className="w-full pl-9 pr-8 py-2 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                />
+                {memberSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setMemberSearch('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
+                <span className="font-semibold text-slate-700 tabular-nums">
+                  Hadir: <span className="text-emerald-700">{presentCount}</span> / {batchMembers.length} anak
+                  {memberSearch.trim() ? ` (tampil ${visibleBatchMembers.length})` : ''}
+                </span>
                 <button
                   type="button"
                   onClick={() => handleToggleAllStatus('Hadir')}
@@ -626,7 +728,12 @@ export function AttendanceView({
             </div>
 
             <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
-              {batchMembers.map((m) => {
+              {visibleBatchMembers.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-500 bg-white">
+                  Tidak ada nama anak yang cocok dengan &ldquo;{memberSearch.trim()}&rdquo;. Centangan yang sudah dipilih tetap tersimpan.
+                </div>
+              ) : (
+                visibleBatchMembers.map((m) => {
                 const st = statusMap[m.id] || 'Alfa';
                 const isPresent = st === 'Hadir';
                 const rem = m.sessionQuota > 0 ? Math.max(0, m.sessionQuota - m.sessionUsed) : null;
@@ -715,8 +822,24 @@ export function AttendanceView({
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
+
+            {feedback && (
+              <div
+                role="status"
+                className={`p-3 border rounded-lg text-xs font-medium ${
+                  feedback.type === 'success'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                    : feedback.type === 'warning'
+                      ? 'bg-amber-50 border-amber-200 text-amber-900'
+                      : 'bg-rose-50 border-rose-200 text-rose-900'
+                }`}
+              >
+                {feedback.text}
+              </div>
+            )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <p className="text-[11px] text-slate-500">
@@ -1023,6 +1146,12 @@ export function AttendanceView({
             />
           </div>
 
+          {modalError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-900">
+              {modalError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setModalOpen(false)} className={secondaryBtnClass}>
               Batal
@@ -1099,6 +1228,12 @@ export function AttendanceView({
               className={inputClass}
             />
           </div>
+
+          {editError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-900">
+              {editError}
+            </div>
+          )}
 
           <div className="flex justify-end gap-2 pt-2">
             <button type="button" onClick={() => setEditingAtt(null)} className={secondaryBtnClass}>

@@ -33,6 +33,7 @@ import {
   getAgeGroup,
   getGraceEndDate,
   isSafeHttpUrl,
+  isSafeImageSrc,
   PRESTASI_IMAGES,
   PROGRAM_LEVELS,
   type Announcement,
@@ -358,10 +359,10 @@ export function ParentPortalView({
               Portal Orang Tua &amp; Informasi Online · {clubMeta?.clubName || 'Bina Aquatik SC'}
             </p>
             <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 leading-tight max-w-xl" style={{ textWrap: 'balance' }}>
-              Pantau Perkembangan Renang Anak dari Pemula hingga Atlet
+              {clubMeta?.heroTitle?.trim() || 'Pantau Perkembangan Renang Anak dari Pemula hingga Atlet'}
             </h1>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed max-w-xl">
-              Akses online setiap saat untuk memeriksa catatan Personal Best (PB) tiap event, sisa pertemuan kelas Pemula, rapor evaluasi pelatih, jadwal kolam, dan kalender kejuaraan.
+              {clubMeta?.heroDescription?.trim() || 'Akses online setiap saat untuk memeriksa catatan Personal Best (PB) tiap event, sisa pertemuan kelas Pemula, rapor evaluasi pelatih, jadwal kolam, dan kalender kejuaraan.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -400,15 +401,19 @@ export function ParentPortalView({
         </div>
         <div className="lg:col-span-5 relative min-h-[220px] lg:min-h-0">
           <ResilientImage
-            src={CLUB_IMAGES.hero}
-            alt="Kolam latihan Bina Aquatik SC"
+            src={
+              clubMeta?.heroImageUrl && isSafeImageSrc(clubMeta.heroImageUrl)
+                ? clubMeta.heroImageUrl
+                : CLUB_IMAGES.hero
+            }
+            alt={clubMeta?.heroTitle?.trim() || 'Kolam latihan Bina Aquatik SC'}
             fallbackTitle="Bina Aquatik SC"
             className="w-full h-full object-cover lg:h-full"
           />
           <div className="absolute inset-0 bg-gradient-to-t from-slate-950/65 via-transparent to-transparent flex items-end p-5">
             <div className="text-white">
               <p className="text-xs text-sky-200 font-medium">Pembinaan Berjenjang</p>
-              <p className="text-sm font-semibold">Pemula · Lanjutan · Pra-Atlet · Atlet</p>
+              <p className="text-sm font-semibold">Pemula · Reguler · Privat · Privat Istimewa · Pra-Atlet · Atlet</p>
             </div>
           </div>
         </div>
@@ -530,7 +535,7 @@ export function ParentPortalView({
             />
           </div>
           <div className="p-5 flex flex-col justify-center gap-2">
-            <p className="text-xs font-semibold text-teal-700">Kelas Pemula &amp; Lanjutan</p>
+            <p className="text-xs font-semibold text-teal-700">Kelas Pemula, Reguler &amp; Privat</p>
             <h3 className="text-base font-bold text-slate-900">Pantauan Pertemuan Terukur</h3>
             <p className="text-xs text-slate-600 leading-relaxed">
               Setiap sesi kelas Pemula mencatat nomor pertemuan (mis. 6/8), sisa kuota paket, materi pengenalan air hingga koordinasi 25m, serta catatan langsung dari pelatih.
@@ -1288,7 +1293,7 @@ export function ParentPortalView({
           </div>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {coaches.map((c) => {
-              const hasPhoto = Boolean(c.photoUrl && isSafeHttpUrl(c.photoUrl));
+              const hasPhoto = Boolean(c.photoUrl && isSafeImageSrc(c.photoUrl));
               const initials = c.name
                 .replace(/^coach\s+/i, '')
                 .split(/\s+/)

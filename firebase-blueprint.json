@@ -314,7 +314,7 @@
         "specialization": { "type": "string", "maxLength": 120 },
         "experienceYears": { "type": "number" },
         "bio": { "type": "string", "maxLength": 300 },
-        "photoUrl": { "type": "string", "maxLength": 500 },
+        "photoUrl": { "type": "string", "maxLength": 200000 },
         "assignedLevels": { "type": "array", "description": "Classes managed by this coach." },
         "visibility": { "type": "string", "enum": ["public"] },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -397,6 +397,9 @@
         "poolAddress": { "type": "string", "maxLength": 200 },
         "googleMapsUrl": { "type": "string", "maxLength": 500 },
         "whatsappNumber": { "type": "string", "maxLength": 30 },
+        "heroTitle": { "type": "string", "maxLength": 160 },
+        "heroDescription": { "type": "string", "maxLength": 500 },
+        "heroImageUrl": { "type": "string", "maxLength": 350000 },
         "bankInfo": { "type": "string", "maxLength": 160 },
         "adminContact": { "type": "string", "maxLength": 100 },
         "seeded": { "type": "boolean" },
