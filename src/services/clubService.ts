@@ -253,7 +253,7 @@ export async function fetchPublicAttendance(): Promise<Attendance[]> {
     const q = query(
       collection(db, 'attendance'),
       where('visibility', '==', 'public'),
-      limit(300)
+      limit(1000)
     );
     const snap = await getDocs(q);
     return snap.docs

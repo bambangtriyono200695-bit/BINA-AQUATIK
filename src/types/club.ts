@@ -503,6 +503,18 @@ export function formatDateID(dateStr: string): string {
   });
 }
 
+export function formatDateLongID(dateStr: string): string {
+  if (!dateStr) return '-';
+  const parsed = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return dateStr;
+  return parsed.toLocaleDateString('id-ID', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
 /**
  * Parse swim time string like "00:28.45", "1:05.12", or "34.80" into milliseconds.
  * Returns null when format is invalid.

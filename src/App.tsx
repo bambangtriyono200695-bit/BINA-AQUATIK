@@ -841,6 +841,7 @@ function ClubApp() {
                 <CoachHonorView
                   honors={coachHonors}
                   coachAccounts={coachAccounts}
+                  coaches={coaches}
                   attendance={attendance}
                   members={members}
                   onGoToCoachAccounts={() => switchView('coachAccounts')}

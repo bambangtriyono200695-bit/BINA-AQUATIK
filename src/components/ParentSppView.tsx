@@ -56,11 +56,17 @@ export function ParentSppView({
     }
   };
 
+  const resolveInvoiceMember = (inv: Invoice) =>
+    inv.memberId === member.id
+      ? { memberName: member.fullName, programLevel: member.programLevel }
+      : { memberName: inv.memberName, programLevel: inv.programLevel };
+
   const buildWaProofUrl = (inv: Invoice) => {
     const waAdmin = normalizeWhatsAppNumber(clubMeta?.adminContact || '');
     const deadline = formatDateID(getGraceEndDate(inv.dueDate));
+    const resolved = resolveInvoiceMember(inv);
     const message =
-      `Halo Admin *Bina Aquatik SC*, saya orang tua dari *${inv.memberName}* (Kelas ${inv.programLevel}).\n\n` +
+      `Halo Admin *Bina Aquatik SC*, saya orang tua dari *${resolved.memberName}* (Kelas ${resolved.programLevel}).\n\n` +
       `Saya ingin mengirimkan *bukti pembayaran SPP*:\n` +
       `• Periode: ${inv.period}\n` +
       `• Nominal: ${formatRupiah(inv.amount)}\n` +
@@ -174,11 +180,11 @@ export function ParentSppView({
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-x-6 gap-y-2.5 text-sm">
                       <div>
                         <p className="text-[11px] font-medium text-slate-500">Nama Atlet</p>
-                        <p className="font-bold text-slate-900">{inv.memberName}</p>
+                        <p className="font-bold text-slate-900">{resolveInvoiceMember(inv).memberName}</p>
                       </div>
                       <div>
                         <p className="text-[11px] font-medium text-slate-500">Kelas</p>
-                        <p className="font-semibold text-sky-800">{inv.programLevel}</p>
+                        <p className="font-semibold text-sky-800">{resolveInvoiceMember(inv).programLevel}</p>
                       </div>
                       <div>
                         <p className="text-[11px] font-medium text-slate-500">Periode</p>
@@ -239,7 +245,11 @@ export function ParentSppView({
         open={Boolean(payingInfo)}
         onClose={() => setPayingInfo(null)}
         title="Bayar SPP Sekarang"
-        subtitle={payingInfo ? `${payingInfo.memberName} · ${payingInfo.period}` : ''}
+        subtitle={
+          payingInfo
+            ? `${resolveInvoiceMember(payingInfo).memberName} · ${payingInfo.period}`
+            : ''
+        }
       >
         {payingInfo && (
           <div className="space-y-4">

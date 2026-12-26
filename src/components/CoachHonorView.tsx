@@ -1,26 +1,37 @@
 import React, { useMemo, useState } from 'react';
 import {
   Banknote,
+  Calendar,
+  CalendarDays,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Download,
-  Eye,
+  Moon,
   RefreshCw,
   Settings2,
+  Sun,
+  Sunset,
   Trash2,
+  User,
   Users,
+  Wallet,
 } from 'lucide-react';
 import {
   buildMemberMap,
   formatDateID,
+  formatDateLongID,
   formatMonthKeyID,
   formatRupiah,
-  getDayNameID,
+  isSafeImageSrc,
   makeHonorDocId,
   resolveMemberIdentity,
   type Attendance,
+  type Coach,
   type CoachAccount,
   type CoachHonor,
   type Member,
+  type SessionSlot,
 } from '../types/club';
 import {
   deleteCoachHonor,
@@ -29,25 +40,67 @@ import {
   syncCoachHonorsForMonth,
 } from '../services/clubService';
 import { exportCoachHonorsCsv } from '../utils/exportCsv';
-import {
-  EmptyState,
-  levelTextColor,
-  Modal,
-  secondaryBtnClass,
-} from './UI';
+import { EmptyState, secondaryBtnClass } from './UI';
 
 interface CoachHonorViewProps {
   honors: CoachHonor[];
   coachAccounts?: CoachAccount[];
+  coaches?: Coach[];
   attendance?: Attendance[];
   members?: Member[];
   onGoToCoachAccounts: () => void;
   onRefreshData: () => Promise<void>;
 }
 
+const AVATAR_TONES = [
+  { bg: 'bg-sky-100', fg: 'text-[#0B3B66]' },
+  { bg: 'bg-rose-100', fg: 'text-[#1E3A5F]' },
+  { bg: 'bg-emerald-100', fg: 'text-[#0E4F46]' },
+  { bg: 'bg-indigo-100', fg: 'text-[#243269]' },
+  { bg: 'bg-amber-100', fg: 'text-[#5B3C11]' },
+  { bg: 'bg-cyan-100', fg: 'text-[#0E4D5D]' },
+];
+
+function getSlotStyle(slot: SessionSlot): {
+  classes: string;
+  Icon: React.ComponentType<{ className?: string }>;
+} {
+  switch (slot) {
+    case 'Pagi':
+      return {
+        classes: 'bg-sky-50 text-sky-800 border-sky-200/80',
+        Icon: Sun,
+      };
+    case 'Siang':
+      return {
+        classes: 'bg-amber-50 text-amber-800 border-amber-200/80',
+        Icon: Sun,
+      };
+    case 'Malam':
+      return {
+        classes: 'bg-indigo-50 text-indigo-800 border-indigo-200/80',
+        Icon: Moon,
+      };
+    case 'Sore':
+    default:
+      return {
+        classes: 'bg-orange-50 text-orange-800 border-orange-200/80',
+        Icon: Sunset,
+      };
+  }
+}
+
+function getHonorFormulaLabel(h: CoachHonor): string {
+  if (h.scheme === 'per_atlet') {
+    return `${h.presentCount} atlet × ${formatRupiah(h.rate)}`;
+  }
+  return `Flat 1 sesi (${h.presentCount} hadir)`;
+}
+
 export function CoachHonorView({
   honors,
   coachAccounts = [],
+  coaches = [],
   attendance = [],
   members = [],
   onGoToCoachAccounts,
@@ -55,56 +108,124 @@ export function CoachHonorView({
 }: CoachHonorViewProps) {
   const currentMonth = new Date().toISOString().slice(0, 7);
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
+  const [expandedCoachKey, setExpandedCoachKey] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
-  const [detailHonor, setDetailHonor] = useState<CoachHonor | null>(null);
 
   const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
-  const detailInfo = useMemo(() => {
-    if (!detailHonor) return null;
-    const hEmail = detailHonor.coachEmail.trim().toLowerCase();
-    const hSlot = detailHonor.sessionSlot || 'Sore';
-    const matchedAll = attendance.filter((a) => {
-      if (a.sessionDate !== detailHonor.sessionDate) return false;
-      const aSlot = a.sessionSlot || 'Sore';
-      if (aSlot !== hSlot) return false;
+  // Lookup latest coach display name from coachAccounts (using coachEmail as internal ID key)
+  const coachNameByEmail = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const acc of coachAccounts) {
+      map.set(acc.email.trim().toLowerCase(), acc.name);
+    }
+    return map;
+  }, [coachAccounts]);
+
+  // Lookup optional profile photo from Profil Pelatih by normalized coach name
+  const coachPhotoByName = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const c of coaches) {
+      if (c.photoUrl && isSafeImageSrc(c.photoUrl)) {
+        map.set(c.name.trim().toLowerCase(), c.photoUrl);
+      }
+    }
+    return map;
+  }, [coaches]);
+
+  // Pre-index attended participant names for every honor session using the EXACT same attendance source
+  const sessionParticipantsMap = useMemo(() => {
+    const byHonorKey = new Map<
+      string,
+      { names: string[]; presentCount: number; nonPresentCount: number }
+    >();
+
+    for (const a of attendance) {
       const aEmail = (a.coachEmail || '').trim().toLowerCase();
-      if (aEmail !== hEmail) return false;
-      return makeHonorDocId(hEmail, a.sessionDate, a.programLevel, aSlot) === detailHonor.id;
-    });
-    const presentRows = matchedAll
-      .filter((a) => a.status === 'Hadir')
-      .map((a) => {
-        const id = resolveMemberIdentity(memberMap, a);
-        return {
-          attId: a.id,
-          memberId: a.memberId,
-          memberName: id.memberName,
-          memberCode: id.memberCode,
-          programLevel: id.programLevel,
-          coachId: a.coachId || '',
-          notes: a.notes || '',
-        };
-      })
-      .sort((a, b) => a.memberName.localeCompare(b.memberName));
-    const nonPresentCount = matchedAll.length - presentRows.length;
-    const coachIdFound = matchedAll.find((a) => a.coachId)?.coachId || '';
-    return {
-      presentRows,
-      nonPresentCount,
-      coachIdFound,
-    };
-  }, [detailHonor, attendance, memberMap]);
+      if (!aEmail) continue;
+      const slot: SessionSlot = a.sessionSlot || 'Sore';
+      const honorId = makeHonorDocId(aEmail, a.sessionDate, a.programLevel, slot);
+      const entry = byHonorKey.get(honorId) || {
+        names: [],
+        presentCount: 0,
+        nonPresentCount: 0,
+      };
+      if (a.status === 'Hadir') {
+        const resolved = resolveMemberIdentity(memberMap, a);
+        entry.names.push(resolved.memberName);
+        entry.presentCount += 1;
+      } else {
+        entry.nonPresentCount += 1;
+      }
+      byHonorKey.set(honorId, entry);
+    }
+
+    for (const entry of byHonorKey.values()) {
+      entry.names.sort((x, y) => x.localeCompare(y, 'id-ID'));
+    }
+    return byHonorKey;
+  }, [attendance, memberMap]);
 
   const monthHonors = useMemo(
     () =>
       honors
         .filter((h) => h.monthKey === selectedMonth && (h.presentCount > 0 || h.totalHonor > 0))
-        .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate) || a.coachName.localeCompare(b.coachName)),
+        .sort(
+          (a, b) =>
+            b.sessionDate.localeCompare(a.sessionDate) ||
+            (b.sessionSlot || 'Sore').localeCompare(a.sessionSlot || 'Sore') ||
+            a.coachName.localeCompare(b.coachName, 'id-ID')
+        ),
     [honors, selectedMonth]
   );
+
+  const coachCards = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        coachKey: string;
+        coachName: string;
+        photoUrl: string;
+        sessionCount: number;
+        totalHonor: number;
+        paidHonor: number;
+        unpaidIds: string[];
+        sessions: CoachHonor[];
+      }
+    >();
+
+    for (const h of monthHonors) {
+      const coachKey = h.coachEmail.trim().toLowerCase();
+      const canonicalName = coachNameByEmail.get(coachKey) || h.coachName || 'Pelatih';
+      const photoUrl = coachPhotoByName.get(canonicalName.trim().toLowerCase()) || '';
+
+      const existing = map.get(coachKey) || {
+        coachKey,
+        coachName: canonicalName,
+        photoUrl,
+        sessionCount: 0,
+        totalHonor: 0,
+        paidHonor: 0,
+        unpaidIds: [],
+        sessions: [],
+      };
+      existing.sessionCount += 1;
+      existing.totalHonor += h.totalHonor;
+      if (h.status === 'Sudah Dibayar') {
+        existing.paidHonor += h.totalHonor;
+      } else {
+        existing.unpaidIds.push(h.id);
+      }
+      existing.sessions.push(h);
+      map.set(coachKey, existing);
+    }
+
+    return Array.from(map.values()).sort((a, b) =>
+      a.coachName.localeCompare(b.coachName, 'id-ID')
+    );
+  }, [monthHonors, coachNameByEmail, coachPhotoByName]);
 
   const summary = useMemo(() => {
     const totalSessions = monthHonors.length;
@@ -113,65 +234,18 @@ export function CoachHonorView({
       .filter((h) => h.status === 'Sudah Dibayar')
       .reduce((s, h) => s + h.totalHonor, 0);
     const unpaidAmount = totalAmount - paidAmount;
-    return { totalSessions, totalAmount, paidAmount, unpaidAmount };
-  }, [monthHonors]);
+    return {
+      totalCoaches: coachCards.length,
+      totalSessions,
+      totalAmount,
+      paidAmount,
+      unpaidAmount,
+    };
+  }, [monthHonors, coachCards.length]);
 
-  const recapByDay = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        sessionDate: string;
-        dayName: string;
-        sessionCount: number;
-        totalPresent: number;
-        totalHonor: number;
-      }
-    >();
-    for (const h of monthHonors) {
-      const existing = map.get(h.sessionDate) || {
-        sessionDate: h.sessionDate,
-        dayName: h.dayName || getDayNameID(h.sessionDate),
-        sessionCount: 0,
-        totalPresent: 0,
-        totalHonor: 0,
-      };
-      existing.sessionCount += 1;
-      existing.totalPresent += h.presentCount;
-      existing.totalHonor += h.totalHonor;
-      map.set(h.sessionDate, existing);
-    }
-    return Array.from(map.values()).sort((a, b) => b.sessionDate.localeCompare(a.sessionDate));
-  }, [monthHonors]);
-
-  const recapByCoach = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        coachEmail: string;
-        coachName: string;
-        sessionCount: number;
-        totalPresent: number;
-        totalHonor: number;
-        unpaidIds: string[];
-      }
-    >();
-    for (const h of monthHonors) {
-      const existing = map.get(h.coachEmail) || {
-        coachEmail: h.coachEmail,
-        coachName: h.coachName,
-        sessionCount: 0,
-        totalPresent: 0,
-        totalHonor: 0,
-        unpaidIds: [],
-      };
-      existing.sessionCount += 1;
-      existing.totalPresent += h.presentCount;
-      existing.totalHonor += h.totalHonor;
-      if (h.status !== 'Sudah Dibayar') existing.unpaidIds.push(h.id);
-      map.set(h.coachEmail, existing);
-    }
-    return Array.from(map.values()).sort((a, b) => a.coachName.localeCompare(b.coachName));
-  }, [monthHonors]);
+  const toggleCoachCard = (coachKey: string) => {
+    setExpandedCoachKey((prev) => (prev === coachKey ? null : coachKey));
+  };
 
   const handleSyncMonth = async () => {
     setSyncing(true);
@@ -195,25 +269,29 @@ export function CoachHonorView({
     }
   };
 
-  const handleMarkCoachPaid = async (coachName: string, unpaidIds: string[]) => {
+  const handleMarkCoachPaid = async (coachKey: string, coachName: string, unpaidIds: string[]) => {
     if (unpaidIds.length === 0) return;
-    setBusyId(coachName);
+    setBusyId(coachKey);
     setFeedback(null);
     try {
       await markCoachHonorsBatchPaid(unpaidIds);
-      setFeedback(`Honor ${coachName} bulan ${formatMonthKeyID(selectedMonth)} ditandai Sudah Dibayar.`);
+      setFeedback(
+        `Honor ${coachName} bulan ${formatMonthKeyID(selectedMonth)} ditandai Sudah Dibayar.`
+      );
       await onRefreshData();
     } finally {
       setBusyId(null);
     }
   };
 
-  const handleMarkOnePaid = async (honor: CoachHonor) => {
+  const handleMarkOnePaid = async (honor: CoachHonor, coachName: string) => {
     setBusyId(honor.id);
     setFeedback(null);
     try {
       await markCoachHonorPaid(honor.id);
-      setFeedback(`Honor sesi ${honor.coachName} (${formatDateID(honor.sessionDate)}) ditandai Sudah Dibayar.`);
+      setFeedback(
+        `Honor sesi ${coachName} (${formatDateID(honor.sessionDate)}) ditandai Sudah Dibayar.`
+      );
       await onRefreshData();
     } finally {
       setBusyId(null);
@@ -221,85 +299,127 @@ export function CoachHonorView({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
+    <div className="space-y-5 max-w-4xl">
+      {/* Header matching clean mobile-first card design */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Honor Pelatih Otomatis</h1>
-          <p className="text-sm text-slate-500 mt-0.5">
-            Skema per atlet hadir (Reguler Rp35.000, Privat Rp70.000, Privat Istimewa Rp100.000) &amp; flat sesi (Atlet / Pra-Atlet Rp50.000, gabungan = 1x).
+          <h1 className="text-2xl sm:text-3xl font-extrabold text-[#0B2A4A] tracking-tight">
+            Honor Pelatih
+          </h1>
+          <div className="w-9 h-1 rounded-full bg-teal-500 mt-1" />
+          <p className="text-sm text-slate-500 mt-1.5">
+            Ringkasan honor pelatih bulan ini
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+
+        {/* Clean Month Picker Pill */}
+        <label className="relative inline-flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-200 hover:border-teal-400 rounded-xl shadow-sm cursor-pointer w-fit transition-colors">
+          <Calendar className="w-4 h-4 text-teal-600 shrink-0" />
+          <span className="text-sm font-bold text-[#0B2A4A] whitespace-nowrap">
+            {formatMonthKeyID(selectedMonth)}
+          </span>
+          <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" />
           <input
             type="month"
             value={selectedMonth}
-            onChange={(e) => setSelectedMonth(e.target.value)}
-            className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg text-slate-800"
+            onChange={(e) => {
+              if (e.target.value) {
+                setSelectedMonth(e.target.value);
+                setExpandedCoachKey(null);
+              }
+            }}
+            aria-label="Pilih bulan honor pelatih"
+            className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
           />
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={handleSyncMonth}
-            className={secondaryBtnClass}
-          >
-            <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
-            {syncing ? 'Menyinkronkan...' : 'Sinkronkan Absensi'}
-          </button>
-          <button
-            type="button"
-            disabled={monthHonors.length === 0}
-            onClick={() => exportCoachHonorsCsv(monthHonors, selectedMonth)}
-            className={secondaryBtnClass}
-          >
-            <Download className="w-4 h-4" />
-            Export Excel/CSV
-          </button>
-          <button type="button" onClick={onGoToCoachAccounts} className={secondaryBtnClass}>
-            <Settings2 className="w-4 h-4" />
-            Atur Tarif
-          </button>
+        </label>
+      </div>
+
+      {/* Hero Total Banner Card */}
+      <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-[#083464] via-[#0B5A7E] to-[#148E9F] text-white p-5 sm:p-6 shadow-md">
+        <svg
+          aria-hidden="true"
+          viewBox="0 0 600 180"
+          preserveAspectRatio="none"
+          className="pointer-events-none absolute inset-0 w-full h-full opacity-20"
+        >
+          <path
+            d="M0,120 C140,70 280,170 440,95 C520,60 560,70 600,55 L600,180 L0,180 Z"
+            fill="white"
+          />
+          <path
+            d="M0,145 C180,105 320,185 480,120 C540,95 575,100 600,90 L600,180 L0,180 Z"
+            fill="white"
+            opacity="0.55"
+          />
+        </svg>
+
+        <div className="relative flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <p className="text-xs sm:text-sm font-medium text-sky-100">
+              Total Honor Bulan Ini
+            </p>
+            <p className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums tracking-tight mt-1">
+              {formatRupiah(summary.totalAmount)}
+            </p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs sm:text-sm font-medium text-sky-50 mt-2.5">
+              <span className="inline-flex items-center gap-1.5">
+                <Users className="w-4 h-4 text-sky-200" />
+                {summary.totalCoaches} Pelatih · {summary.totalSessions} Sesi
+              </span>
+              {summary.totalAmount > 0 && (
+                <span className="text-xs text-sky-100/90 font-mono tabular-nums">
+                  {summary.unpaidAmount === 0
+                    ? 'Semua sudah dibayar'
+                    : `Dibayar ${formatRupiah(summary.paidAmount)} · Sisa ${formatRupiah(summary.unpaidAmount)}`}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <div className="hidden sm:flex w-16 h-16 rounded-2xl bg-white/15 border border-white/20 backdrop-blur-sm items-center justify-center shrink-0">
+            <Wallet className="w-8 h-8 text-sky-50" />
+          </div>
         </div>
       </div>
 
+      {/* Compact Utility Action Row */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          disabled={syncing}
+          onClick={handleSyncMonth}
+          className={secondaryBtnClass}
+        >
+          <RefreshCw className={`w-4 h-4 ${syncing ? 'animate-spin' : ''}`} />
+          {syncing ? 'Menyinkronkan...' : 'Sinkronkan Absensi'}
+        </button>
+        <button
+          type="button"
+          disabled={monthHonors.length === 0}
+          onClick={() => exportCoachHonorsCsv(monthHonors, selectedMonth)}
+          className={secondaryBtnClass}
+        >
+          <Download className="w-4 h-4" />
+          Export Excel/CSV
+        </button>
+        <button type="button" onClick={onGoToCoachAccounts} className={secondaryBtnClass}>
+          <Settings2 className="w-4 h-4" />
+          Atur Tarif
+        </button>
+      </div>
+
       {feedback && (
-        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-medium text-emerald-900">
+        <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-900">
           {feedback}
         </div>
       )}
 
-      {/* Monthly Summary Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-        <div className="p-5">
-          <p className="text-xs text-slate-500 font-medium">Total Sesi ({formatMonthKeyID(selectedMonth)})</p>
-          <p className="text-xl font-bold text-slate-900 font-mono tabular-nums mt-1">
-            {summary.totalSessions} sesi
-          </p>
-        </div>
-        <div className="p-5">
-          <p className="text-xs text-slate-500 font-medium">Total Honor</p>
-          <p className="text-xl font-bold text-sky-800 font-mono tabular-nums mt-1">
-            {formatRupiah(summary.totalAmount)}
-          </p>
-        </div>
-        <div className="p-5">
-          <p className="text-xs text-slate-500 font-medium">Sudah Dibayar</p>
-          <p className="text-xl font-bold text-emerald-700 font-mono tabular-nums mt-1">
-            {formatRupiah(summary.paidAmount)}
-          </p>
-        </div>
-        <div className="p-5">
-          <p className="text-xs text-slate-500 font-medium">Belum Dibayar</p>
-          <p className="text-xl font-bold text-amber-700 font-mono tabular-nums mt-1">
-            {formatRupiah(summary.unpaidAmount)}
-          </p>
-        </div>
-      </div>
-
-      {monthHonors.length === 0 ? (
+      {/* One Accordion Card per Coach — NO emails, NO long tables */}
+      {coachCards.length === 0 ? (
         <EmptyState
           icon={<Banknote className="w-5 h-5" />}
           title="Belum Ada Catatan Honor Bulan Ini"
-          description="Saat absensi disimpan dengan coach pengajar terpilih, honor harian dan bulanan akan otomatis dihitung di sini tanpa dobel."
+          description="Saat absensi disimpan dengan coach pengajar terpilih, kartu honor tiap pelatih akan otomatis tampil di sini tanpa dobel."
           action={
             <button type="button" onClick={onGoToCoachAccounts} className={secondaryBtnClass}>
               Atur Tarif Honor Pelatih
@@ -307,388 +427,229 @@ export function CoachHonorView({
           }
         />
       ) : (
-        <>
-          {/* Monthly Recap Per Coach */}
-          <section className="space-y-3">
-            <h2 className="text-base font-bold text-slate-900">
-              Rekap per Pelatih — {formatMonthKeyID(selectedMonth)}
-            </h2>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="text-left font-semibold px-4 py-3">Pelatih</th>
-                      <th className="text-right font-semibold px-4 py-3">Jumlah Sesi</th>
-                      <th className="text-right font-semibold px-4 py-3">Total Hadir</th>
-                      <th className="text-right font-semibold px-4 py-3">Total Honor</th>
-                      <th className="text-left font-semibold px-4 py-3">Status</th>
-                      <th className="text-right font-semibold px-4 py-3">Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {recapByCoach.map((row) => {
-                      const allPaid = row.unpaidIds.length === 0;
-                      return (
-                        <tr key={row.coachEmail} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3">
-                            <p className="font-semibold text-slate-900">{row.coachName}</p>
-                            <p className="text-xs font-mono text-slate-500">{row.coachEmail}</p>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-800">
-                            {row.sessionCount} sesi
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono tabular-nums text-slate-600">
-                            {row.totalPresent} anak
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono font-bold tabular-nums text-slate-900">
-                            {formatRupiah(row.totalHonor)}
-                          </td>
-                          <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
-                            <span className={allPaid ? 'text-emerald-700' : 'text-amber-700'}>
-                              {allPaid ? 'Sudah Dibayar' : `Belum Dibayar (${row.unpaidIds.length} sesi)`}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            {!allPaid && (
-                              <button
-                                type="button"
-                                disabled={busyId === row.coachName}
-                                onClick={() => handleMarkCoachPaid(row.coachName, row.unpaidIds)}
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-lg cursor-pointer whitespace-nowrap"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                                Tandai Sudah Dibayar
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
+        <div className="space-y-3.5">
+          {coachCards.map((card, idx) => {
+            const isExpanded = expandedCoachKey === card.coachKey;
+            const allPaid = card.unpaidIds.length === 0;
+            const tone = AVATAR_TONES[idx % AVATAR_TONES.length];
 
-          {/* Daily Recap */}
-          <section className="space-y-3">
-            <h2 className="text-base font-bold text-slate-900">Total per Hari</h2>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="text-left font-semibold px-4 py-3">Tanggal &amp; Hari</th>
-                      <th className="text-right font-semibold px-4 py-3">Jumlah Sesi</th>
-                      <th className="text-right font-semibold px-4 py-3">Total Atlet Hadir</th>
-                      <th className="text-right font-semibold px-4 py-3">Total Honor Hari</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {recapByDay.map((d) => (
-                      <tr key={d.sessionDate} className="hover:bg-slate-50/70">
-                        <td className="px-4 py-2.5 text-xs">
-                          <span className="font-semibold text-slate-900 tabular-nums">
-                            {formatDateID(d.sessionDate)}
+            return (
+              <div
+                key={card.coachKey}
+                className={`bg-white rounded-2xl border overflow-hidden transition-all ${
+                  isExpanded
+                    ? 'border-teal-400 ring-2 ring-teal-500/15 shadow-md'
+                    : 'border-slate-200/90 shadow-sm hover:border-teal-300/80'
+                }`}
+              >
+                {/* Collapsed Coach Card Summary (click anywhere to expand/collapse) */}
+                <button
+                  type="button"
+                  onClick={() => toggleCoachCard(card.coachKey)}
+                  aria-expanded={isExpanded}
+                  className="w-full p-4 sm:p-5 flex items-center justify-between gap-3 sm:gap-4 text-left cursor-pointer"
+                >
+                  <div className="flex items-center gap-3.5 sm:gap-4 min-w-0">
+                    <div
+                      className={`w-12 h-12 sm:w-14 sm:h-14 rounded-full overflow-hidden shrink-0 flex items-center justify-center ${tone.bg} ${tone.fg}`}
+                    >
+                      {card.photoUrl ? (
+                        <img
+                          src={card.photoUrl}
+                          alt={card.coachName}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <User className="w-6 h-6 sm:w-7 sm:h-7" strokeWidth={2.2} />
+                      )}
+                    </div>
+
+                    <div className="min-w-0">
+                      <h2 className="text-lg sm:text-xl font-extrabold text-[#0B2A4A] truncate leading-tight">
+                        {card.coachName}
+                      </h2>
+                      <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg bg-sky-50 text-[#0B4A78] border border-sky-100 text-xs font-bold tabular-nums">
+                          <CalendarDays className="w-3.5 h-3.5 text-teal-600" />
+                          {card.sessionCount} sesi
+                        </span>
+                        {allPaid && (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            Lunas
                           </span>
-                          <span className="text-slate-500 ml-2">{d.dayName}</span>
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                          {d.sessionCount} sesi
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono text-xs text-slate-700 tabular-nums">
-                          {d.totalPresent} anak
-                        </td>
-                        <td className="px-4 py-2.5 text-right font-mono text-xs font-bold text-slate-900 tabular-nums">
-                          {formatRupiah(d.totalHonor)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </section>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
-          {/* Session Detail Log */}
-          <section className="space-y-3">
-            <h2 className="text-base font-bold text-slate-900">Rincian per Sesi</h2>
-            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="bg-slate-50 text-xs text-slate-500 border-b border-slate-200">
-                    <tr>
-                      <th className="text-left font-semibold px-4 py-3">Tanggal &amp; Sesi</th>
-                      <th className="text-left font-semibold px-4 py-3">Pelatih</th>
-                      <th className="text-left font-semibold px-4 py-3">Kelas</th>
-                      <th className="text-left font-semibold px-4 py-3">Skema</th>
-                      <th className="text-right font-semibold px-4 py-3">Hadir</th>
-                      <th className="text-right font-semibold px-4 py-3">Tarif</th>
-                      <th className="text-right font-semibold px-4 py-3">Total Honor</th>
-                      <th className="text-left font-semibold px-4 py-3">Status</th>
-                      <th className="text-right font-semibold px-4 py-3">Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {monthHonors.map((h) => {
-                      const isPerAtlet = h.scheme === 'per_atlet';
+                  <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+                    <div className="text-right">
+                      <p className="text-base sm:text-xl font-extrabold font-mono text-teal-600 tabular-nums leading-tight">
+                        {formatRupiah(card.totalHonor)}
+                      </p>
+                      <p className="text-[11px] font-medium text-slate-400 mt-0.5">
+                        Total Honor
+                      </p>
+                    </div>
+
+                    <span
+                      className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                        isExpanded
+                          ? 'bg-teal-600 text-white'
+                          : 'bg-sky-50 text-[#0B3B66]'
+                      }`}
+                    >
+                      {isExpanded ? (
+                        <ChevronUp className="w-4 h-4 sm:w-5 sm:h-5" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 sm:w-5 sm:h-5" />
+                      )}
+                    </span>
+                  </div>
+                </button>
+
+                {/* Expanded Session Cards (only visible when coach card is clicked) */}
+                {isExpanded && (
+                  <div className="border-t border-slate-100 bg-slate-50/70 p-3.5 sm:p-4 space-y-2.5">
+                    {card.sessions.map((h) => {
+                      const slot: SessionSlot = h.sessionSlot || 'Sore';
+                      const slotStyle = getSlotStyle(slot);
+                      const SlotIcon = slotStyle.Icon;
+                      const participants = sessionParticipantsMap.get(h.id);
+                      const participantText =
+                        participants && participants.names.length > 0
+                          ? participants.names.join(', ')
+                          : `${h.presentCount} peserta hadir`;
+                      const isPaid = h.status === 'Sudah Dibayar';
+                      const hasMismatch =
+                        participants &&
+                        participants.presentCount > 0 &&
+                        participants.presentCount !== h.presentCount;
+
                       return (
-                        <tr key={h.id} className="hover:bg-slate-50/70">
-                          <td className="px-4 py-3 whitespace-nowrap">
-                            <p className="text-xs font-semibold text-slate-900 tabular-nums">
-                              {formatDateID(h.sessionDate)}
-                            </p>
-                            <p className="text-[11px] text-slate-500">
-                              {h.dayName} · Sesi {h.sessionSlot || 'Sore'}
-                            </p>
-                          </td>
-                          <td className="px-4 py-3 text-xs font-semibold text-slate-900 whitespace-nowrap">
-                            {h.coachName}
-                          </td>
-                          <td className="px-4 py-3 text-xs whitespace-nowrap">
-                            <span className={`font-semibold ${levelTextColor(h.programLevel)}`}>
-                              {h.classLabel || h.programLevel}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-[11px] whitespace-nowrap">
-                            <span
-                              className={`font-semibold ${
-                                isPerAtlet ? 'text-teal-700' : 'text-indigo-700'
-                              }`}
-                            >
-                              {isPerAtlet ? 'Per Atlet' : 'Flat Sesi'}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-slate-700">
-                            {isPerAtlet ? `${h.presentCount} atlet` : `1 sesi (${h.presentCount} hadir)`}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs tabular-nums text-slate-600">
-                            {formatRupiah(h.rate)}
-                          </td>
-                          <td className="px-4 py-3 text-right font-mono text-xs font-bold tabular-nums text-slate-900">
-                            {formatRupiah(h.totalHonor)}
-                          </td>
-                          <td className="px-4 py-3 text-xs font-semibold whitespace-nowrap">
-                            <span
-                              className={
-                                h.status === 'Sudah Dibayar' ? 'text-emerald-700' : 'text-amber-700'
-                              }
-                            >
-                              {h.status}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                onClick={() => setDetailHonor(h)}
-                                title="Lihat detail peserta hadir & perhitungan honor"
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-md cursor-pointer whitespace-nowrap"
-                              >
-                                <Eye className="w-3.5 h-3.5" />
-                                Lihat Detail
-                              </button>
-                              {h.status !== 'Sudah Dibayar' && (
+                        <div
+                          key={h.id}
+                          className="bg-white rounded-xl border border-slate-200/80 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0 flex-1">
+                              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center text-teal-600 shrink-0 mt-0.5">
+                                <CalendarDays className="w-4 h-4 sm:w-5 sm:h-5" />
+                              </div>
+
+                              <div className="min-w-0 flex-1">
+                                <p className="text-sm font-bold text-[#0B2A4A] leading-snug">
+                                  {formatDateLongID(h.sessionDate)}
+                                </p>
+
+                                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                                  <span
+                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${slotStyle.classes}`}
+                                  >
+                                    <SlotIcon className="w-3 h-3" />
+                                    {slot}
+                                  </span>
+                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-[#0B4A78]">
+                                    {h.classLabel || h.programLevel}
+                                  </span>
+                                </div>
+
+                                <div className="flex items-start gap-1.5 mt-2 text-xs text-slate-600">
+                                  <User className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                                  <p className="leading-relaxed break-words">{participantText}</p>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <p className="text-sm sm:text-base font-extrabold font-mono text-[#0B2A4A] tabular-nums leading-snug">
+                                {formatRupiah(h.totalHonor)}
+                              </p>
+                              <p className="text-[11px] font-medium text-slate-400">per sesi</p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 text-[11px]">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
+                              <span className="font-mono tabular-nums">
+                                {getHonorFormulaLabel(h)}
+                              </span>
+                              {participants && participants.nonPresentCount > 0 && (
+                                <span className="text-slate-400">
+                                  · {participants.nonPresentCount} tidak hadir tidak dihitung
+                                </span>
+                              )}
+                              {hasMismatch && (
+                                <span className="text-amber-700 font-semibold">
+                                  · Beda dgn absensi ({participants.presentCount} hadir)
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-1.5">
+                              {isPaid ? (
+                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  Sudah Dibayar
+                                </span>
+                              ) : (
                                 <button
                                   type="button"
                                   disabled={busyId === h.id}
-                                  onClick={() => handleMarkOnePaid(h)}
-                                  title="Tandai Sudah Dibayar"
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap"
+                                  onClick={() => handleMarkOnePaid(h, card.coachName)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap"
                                 >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  Dibayar
+                                  <CheckCircle2 className="w-3 h-3" />
+                                  Tandai Dibayar
                                 </button>
                               )}
+
                               <button
                                 type="button"
                                 onClick={async () => {
-                                  if (!confirm(`Hapus catatan honor sesi ${h.coachName} (${formatDateID(h.sessionDate)})?`)) return;
+                                  if (
+                                    !confirm(
+                                      `Hapus catatan honor sesi ${card.coachName} (${formatDateID(h.sessionDate)})?`
+                                    )
+                                  )
+                                    return;
                                   await deleteCoachHonor(h.id);
                                   await onRefreshData();
                                 }}
-                                title="Hapus"
-                                className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                                title="Hapus catatan honor sesi ini"
+                                className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
                               >
-                                <Trash2 className="w-4 h-4" />
+                                <Trash2 className="w-3.5 h-3.5" />
                               </button>
                             </div>
-                          </td>
-                        </tr>
+                          </div>
+                        </div>
                       );
                     })}
-                  </tbody>
-                </table>
+
+                    {!allPaid && (
+                      <div className="flex justify-end pt-1">
+                        <button
+                          type="button"
+                          disabled={busyId === card.coachKey}
+                          onClick={() =>
+                            handleMarkCoachPaid(card.coachKey, card.coachName, card.unpaidIds)
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm cursor-pointer transition-colors"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          Tandai Semua Sudah Dibayar ({card.unpaidIds.length} sesi)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
-            </div>
-          </section>
-        </>
+            );
+          })}
+        </div>
       )}
-
-      {/* Modal Detail Honor Pelatih */}
-      <Modal
-        open={Boolean(detailHonor)}
-        onClose={() => setDetailHonor(null)}
-        title="Detail Honor Sesi Pelatih"
-        subtitle={
-          detailHonor
-            ? `${detailHonor.dayName}, ${formatDateID(detailHonor.sessionDate)} · Sesi ${detailHonor.sessionSlot || 'Sore'}`
-            : ''
-        }
-      >
-        {detailHonor && detailInfo && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs">
-              <div>
-                <p className="text-slate-500">Tanggal</p>
-                <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
-                  {formatDateID(detailHonor.sessionDate)}
-                </p>
-                <p className="text-[11px] text-slate-500">{detailHonor.dayName}</p>
-              </div>
-              <div>
-                <p className="text-slate-500">Sesi</p>
-                <p className="font-semibold text-slate-900 mt-0.5">
-                  Sesi {detailHonor.sessionSlot || 'Sore'}
-                </p>
-              </div>
-              <div>
-                <p className="text-slate-500">Kelas</p>
-                <p className={`font-semibold mt-0.5 ${levelTextColor(detailHonor.programLevel)}`}>
-                  {detailHonor.classLabel || detailHonor.programLevel}
-                </p>
-              </div>
-              <div>
-                <p className="text-slate-500">Status</p>
-                <p
-                  className={`font-semibold mt-0.5 ${
-                    detailHonor.status === 'Sudah Dibayar' ? 'text-emerald-700' : 'text-amber-700'
-                  }`}
-                >
-                  {detailHonor.status}
-                </p>
-                {detailHonor.paidDate && (
-                  <p className="text-[11px] text-slate-500 tabular-nums">
-                    {formatDateID(detailHonor.paidDate)}
-                  </p>
-                )}
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div>
-                <p className="text-slate-500">Pelatih Pengajar</p>
-                <p className="text-sm font-bold text-slate-900 mt-0.5">{detailHonor.coachName}</p>
-                <p className="text-[11px] font-mono text-slate-500">{detailHonor.coachEmail}</p>
-              </div>
-              {detailInfo.coachIdFound && (
-                <div className="sm:text-right">
-                  <p className="text-[11px] text-slate-500">ID Pelatih</p>
-                  <p className="text-[11px] font-mono text-slate-700 break-all">
-                    {detailInfo.coachIdFound}
-                  </p>
-                </div>
-              )}
-            </div>
-
-            {/* Rincian Perhitungan Honor */}
-            <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 space-y-1.5">
-              <p className="text-xs font-bold text-sky-900">Perhitungan Honor</p>
-              {detailHonor.scheme === 'per_atlet' ? (
-                <p className="text-sm font-mono font-semibold text-sky-900 tabular-nums">
-                  {detailHonor.presentCount} atlet hadir × {formatRupiah(detailHonor.rate)} ={' '}
-                  <span className="font-bold text-slate-900">
-                    {formatRupiah(detailHonor.totalHonor)}
-                  </span>
-                </p>
-              ) : (
-                <p className="text-sm font-mono font-semibold text-sky-900 tabular-nums">
-                  1 sesi flat × {formatRupiah(detailHonor.rate)} ={' '}
-                  <span className="font-bold text-slate-900">
-                    {formatRupiah(detailHonor.totalHonor)}
-                  </span>
-                </p>
-              )}
-              <p className="text-[11px] text-sky-800">
-                {detailHonor.scheme === 'per_atlet'
-                  ? 'Skema Per Atlet Hadir: hanya peserta berstatus Hadir yang dihitung.'
-                  : `Skema Flat per Sesi: dihitung 1x per sesi kedatangan (${detailHonor.presentCount} peserta hadir).`}
-              </p>
-            </div>
-
-            {/* Daftar Peserta Hadir dari Absensi Peserta */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-sky-700" />
-                  Peserta yang Diabsen Hadir ({detailInfo.presentRows.length})
-                </p>
-                {detailInfo.nonPresentCount > 0 && (
-                  <span className="text-[11px] text-slate-500">
-                    {detailInfo.nonPresentCount} Izin/Sakit/Alpa tidak dihitung
-                  </span>
-                )}
-              </div>
-
-              {detailInfo.presentRows.length === 0 ? (
-                <p className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3.5">
-                  Rincian nama peserta dari absensi untuk sesi ini tidak ditemukan di data absensi terbaru yang dimuat (kemungkinan catatan lama atau absensi telah dihapus). Total tercatat saat hitung honor: {detailHonor.presentCount} peserta hadir.
-                </p>
-              ) : (
-                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-64 overflow-y-auto">
-                  <table className="w-full text-xs">
-                    <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 sticky top-0">
-                      <tr>
-                        <th className="text-left font-semibold px-3 py-2 w-10">No</th>
-                        <th className="text-left font-semibold px-3 py-2">Nama Peserta</th>
-                        <th className="text-left font-semibold px-3 py-2">Kelas</th>
-                        <th className="text-left font-semibold px-3 py-2">Catatan</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {detailInfo.presentRows.map((row, idx) => (
-                        <tr key={row.attId} className="hover:bg-slate-50/70">
-                          <td className="px-3 py-2 font-mono text-slate-500 tabular-nums">
-                            {idx + 1}
-                          </td>
-                          <td className="px-3 py-2">
-                            <p className="font-semibold text-slate-900">{row.memberName}</p>
-                            <p className="text-[10px] font-mono text-slate-400">{row.memberCode}</p>
-                          </td>
-                          <td className="px-3 py-2 whitespace-nowrap">
-                            <span className={`font-semibold ${levelTextColor(row.programLevel)}`}>
-                              {row.programLevel}
-                            </span>
-                          </td>
-                          <td className="px-3 py-2 text-slate-500">{row.notes || '-'}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-
-              {detailInfo.presentRows.length > 0 &&
-                detailInfo.presentRows.length !== detailHonor.presentCount && (
-                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
-                    Jumlah peserta hadir di Absensi Peserta saat ini ({detailInfo.presentRows.length}) berbeda dengan angka tersimpan di catatan honor ({detailHonor.presentCount}). Jika status belum dibayar, klik tombol <strong>Sinkronkan Absensi</strong> untuk memperbarui.
-                  </p>
-                )}
-            </div>
-
-            <div className="flex justify-end pt-2">
-              <button
-                type="button"
-                onClick={() => setDetailHonor(null)}
-                className={secondaryBtnClass}
-              >
-                Tutup
-              </button>
-            </div>
-          </div>
-        )}
-      </Modal>
     </div>
   );
 }
