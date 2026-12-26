@@ -96,6 +96,7 @@ export interface Attendance {
   sessionDate: string;
   status: AttendanceStatus;
   materialCovered: string;
+  coachId?: string;
   coachName: string;
   coachEmail?: string;
   sessionSlot?: SessionSlot;
@@ -646,6 +647,16 @@ export function makeHonorDocId(
   const cleanLevel = level.toLowerCase().replace(/[^a-z0-9]/g, '_');
   const prefix = getHonorSchemeForLevel(level) === 'per_atlet' ? 'hon_pa' : 'hon_fl';
   return `${prefix}_${cleanEmail}_${cleanDate}_${cleanSlot}_${cleanLevel}`.slice(0, 120);
+}
+
+export function makeAttendanceDocId(
+  memberId: string,
+  sessionDate: string,
+  sessionSlot: SessionSlot = 'Sore'
+): string {
+  const cleanDate = sessionDate.replace(/[^0-9]/g, '');
+  const cleanSlot = sessionSlot.toLowerCase();
+  return `att_${memberId}_${cleanDate}_${cleanSlot}`.slice(0, 120);
 }
 
 export function formatMonthKeyID(monthKey: string): string {

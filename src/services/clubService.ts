@@ -6,6 +6,7 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -26,6 +27,7 @@ import {
   isMonthlySppLevel,
   isPackageLevel,
   isSafeImageSrc,
+  makeAttendanceDocId,
   makeHonorDocId,
   sanitizeMemberCode,
   SPP_LEAD_DAYS,
@@ -648,39 +650,95 @@ export async function deletePbRecord(id: string): Promise<void> {
 
 export async function logAttendanceWithQuotaUpdate(
   input: Omit<Attendance, 'id' | 'visibility' | 'createdAt'>,
-  incrementMemberSession: boolean,
-  newSessionUsedValue: number
-): Promise<string> {
-  const id = makeId('att');
-  const cleanCoachEmail = clampStr((input.coachEmail || '').toLowerCase(), 160);
+  options?: { existingDocId?: string }
+): Promise<{
+  id: string;
+  existed: boolean;
+  wasPresent: boolean;
+  delta: number;
+  sessionUsed: number;
+  sessionQuota: number;
+}> {
+  const cleanDate = clampStr(input.sessionDate, 20);
   const slot: SessionSlot = input.sessionSlot || 'Sore';
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'attendance', id), {
-    memberId: input.memberId,
-    memberCode: sanitizeMemberCode(input.memberCode),
-    memberName: clampStr(input.memberName, 100),
-    programLevel: input.programLevel,
-    sessionNumber: Number(input.sessionNumber),
-    totalSessions: Number(input.totalSessions),
-    sessionDate: clampStr(input.sessionDate, 20),
-    status: input.status,
-    materialCovered: clampStr(input.materialCovered, 160),
-    coachName: clampStr(input.coachName, 80),
-    coachEmail: cleanCoachEmail,
-    sessionSlot: slot,
-    notes: clampStr(input.notes, 250),
-    visibility: 'public',
-    createdAt: serverTimestamp(),
-  });
-  if (incrementMemberSession) {
-    batch.update(doc(db, 'members', input.memberId), {
-      sessionUsed: Math.max(0, Math.min(1000, newSessionUsedValue)),
-      updatedAt: serverTimestamp(),
-    });
-  }
+  const id = options?.existingDocId || makeAttendanceDocId(input.memberId, cleanDate, slot);
+  const cleanCoachId = clampStr(input.coachId || '', 128);
+  const cleanCoachEmail = clampStr((input.coachEmail || '').toLowerCase(), 160);
+  const cleanCoachName = clampStr(input.coachName || 'Pelatih', 80);
+  const attRef = doc(db, 'attendance', id);
+  const memberRef = doc(db, 'members', input.memberId);
+
   try {
-    await batch.commit();
-    return id;
+    return await runTransaction(db, async (tx) => {
+      const [attSnap, memberSnap] = await Promise.all([
+        tx.get(attRef),
+        tx.get(memberRef),
+      ]);
+      if (!memberSnap.exists()) {
+        throw new Error('Data peserta tidak ditemukan di database.');
+      }
+
+      const memberData = memberSnap.data() as Omit<Member, 'id'>;
+      const quota = Math.max(0, Number(memberData.sessionQuota) || 0);
+      const currentUsed = Math.max(0, Number(memberData.sessionUsed) || 0);
+      const existed = attSnap.exists();
+      const existingData = existed ? (attSnap.data() as Omit<Attendance, 'id'>) : null;
+      const wasPresent = existingData?.status === 'Hadir';
+      const isNowPresent = input.status === 'Hadir';
+      const delta = quota > 0 ? (isNowPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
+      const nextUsed = Math.max(0, Math.min(1000, currentUsed + delta));
+      const sessionNum =
+        quota > 0
+          ? isNowPresent
+            ? delta === 0 && existingData?.sessionNumber
+              ? existingData.sessionNumber
+              : nextUsed
+            : 0
+          : Math.max(0, Number(input.sessionNumber) || existingData?.sessionNumber || 0);
+
+      const basePayload = {
+        memberCode: sanitizeMemberCode(memberData.memberCode || input.memberCode),
+        memberName: clampStr(memberData.fullName || input.memberName, 100),
+        programLevel: memberData.programLevel || input.programLevel,
+        sessionNumber: sessionNum,
+        totalSessions: quota,
+        sessionDate: cleanDate,
+        status: input.status,
+        materialCovered: clampStr(input.materialCovered || '', 160),
+        coachId: cleanCoachId || clampStr(existingData?.coachId || '', 128),
+        coachName: cleanCoachName,
+        coachEmail: cleanCoachEmail,
+        sessionSlot: slot,
+        notes: clampStr(input.notes || '', 250),
+        visibility: 'public' as const,
+      };
+
+      if (existed) {
+        tx.update(attRef, basePayload);
+      } else {
+        tx.set(attRef, {
+          memberId: input.memberId,
+          ...basePayload,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (delta !== 0) {
+        tx.update(memberRef, {
+          sessionUsed: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return {
+        id,
+        existed,
+        wasPresent,
+        delta,
+        sessionUsed: nextUsed,
+        sessionQuota: quota,
+      };
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `attendance/${id}`);
   }
@@ -691,41 +749,72 @@ export async function updateAttendanceRecord(
   patch: {
     status: Attendance['status'];
     sessionSlot: SessionSlot;
+    coachId?: string;
     coachName: string;
     coachEmail: string;
     materialCovered?: string;
     notes: string;
   },
-  member?: Member
-): Promise<void> {
-  const batch = writeBatch(db);
-  const wasPresent = existing.status === 'Hadir';
-  const isNowPresent = patch.status === 'Hadir';
-  const hasQuota = member ? member.sessionQuota > 0 : existing.totalSessions > 0;
-  const delta = hasQuota ? (isNowPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
-  const nextUsed = member
-    ? Math.max(0, Math.min(1000, member.sessionUsed + delta))
-    : Math.max(0, Math.min(1000, existing.sessionNumber + delta));
-
-  batch.update(doc(db, 'attendance', existing.id), {
-    status: patch.status,
-    sessionSlot: patch.sessionSlot,
-    coachName: clampStr(patch.coachName, 80),
-    coachEmail: clampStr((patch.coachEmail || '').toLowerCase(), 160),
-    materialCovered: clampStr(patch.materialCovered ?? existing.materialCovered, 160),
-    notes: clampStr(patch.notes || '', 250),
-    sessionNumber: hasQuota ? nextUsed : existing.sessionNumber,
-  });
-
-  if (member && delta !== 0) {
-    batch.update(doc(db, 'members', member.id), {
-      sessionUsed: nextUsed,
-      updatedAt: serverTimestamp(),
-    });
-  }
+  _member?: Member
+): Promise<{ delta: number; sessionUsed: number; sessionQuota: number }> {
+  const attRef = doc(db, 'attendance', existing.id);
+  const memberRef = doc(db, 'members', existing.memberId);
 
   try {
-    await batch.commit();
+    return await runTransaction(db, async (tx) => {
+      const [attSnap, memberSnap] = await Promise.all([
+        tx.get(attRef),
+        tx.get(memberRef),
+      ]);
+      if (!attSnap.exists()) {
+        throw new Error('Catatan absensi tidak ditemukan atau sudah dihapus.');
+      }
+
+      const existingData = attSnap.data() as Omit<Attendance, 'id'>;
+      const memberData = memberSnap.exists()
+        ? (memberSnap.data() as Omit<Member, 'id'>)
+        : null;
+      const quota = memberData
+        ? Math.max(0, Number(memberData.sessionQuota) || 0)
+        : Math.max(0, Number(existingData.totalSessions) || 0);
+      const currentUsed = memberData
+        ? Math.max(0, Number(memberData.sessionUsed) || 0)
+        : Math.max(0, Number(existingData.sessionNumber) || 0);
+
+      const wasPresent = existingData.status === 'Hadir';
+      const isNowPresent = patch.status === 'Hadir';
+      const delta = quota > 0 ? (isNowPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
+      const nextUsed = Math.max(0, Math.min(1000, currentUsed + delta));
+      const nextSessionNumber =
+        quota > 0
+          ? isNowPresent
+            ? delta === 0 && existingData.sessionNumber
+              ? existingData.sessionNumber
+              : nextUsed
+            : 0
+          : existingData.sessionNumber;
+
+      tx.update(attRef, {
+        status: patch.status,
+        sessionSlot: patch.sessionSlot,
+        coachId: clampStr(patch.coachId ?? existingData.coachId ?? '', 128),
+        coachName: clampStr(patch.coachName || existingData.coachName || 'Pelatih', 80),
+        coachEmail: clampStr((patch.coachEmail || '').toLowerCase(), 160),
+        materialCovered: clampStr(patch.materialCovered ?? existingData.materialCovered ?? '', 160),
+        notes: clampStr(patch.notes || '', 250),
+        sessionNumber: nextSessionNumber,
+        totalSessions: quota,
+      });
+
+      if (memberData && delta !== 0) {
+        tx.update(memberRef, {
+          sessionUsed: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      return { delta, sessionUsed: nextUsed, sessionQuota: quota };
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `attendance/${existing.id}`);
   }
@@ -733,20 +822,31 @@ export async function updateAttendanceRecord(
 
 export async function deleteAttendanceRecord(
   id: string,
-  options?: { existing?: Attendance; member?: Member }
+  _options?: { existing?: Attendance; member?: Member }
 ): Promise<void> {
+  const attRef = doc(db, 'attendance', id);
   try {
-    if (options?.existing && options.member && options.member.sessionQuota > 0 && options.existing.status === 'Hadir') {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'attendance', id));
-      batch.update(doc(db, 'members', options.member.id), {
-        sessionUsed: Math.max(0, options.member.sessionUsed - 1),
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
-    } else {
-      await deleteDoc(doc(db, 'attendance', id));
-    }
+    await runTransaction(db, async (tx) => {
+      const attSnap = await tx.get(attRef);
+      if (!attSnap.exists()) return;
+
+      const attData = attSnap.data() as Omit<Attendance, 'id'>;
+      if (attData.status === 'Hadir' && attData.memberId) {
+        const memberRef = doc(db, 'members', attData.memberId);
+        const memberSnap = await tx.get(memberRef);
+        if (memberSnap.exists()) {
+          const memberData = memberSnap.data() as Omit<Member, 'id'>;
+          if ((Number(memberData.sessionQuota) || 0) > 0) {
+            tx.update(memberRef, {
+              sessionUsed: Math.max(0, (Number(memberData.sessionUsed) || 0) - 1),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      tx.delete(attRef);
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `attendance/${id}`);
   }
@@ -2409,9 +2509,11 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
   entries: {
     member: Member;
     status: Attendance['status'];
+    coachId?: string;
     coachEmail: string;
     coachName: string;
     notes: string;
+    existingDocId?: string;
   }[];
   coachAccounts: CoachAccount[];
   fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
@@ -2420,6 +2522,8 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
 }): Promise<{
   savedCount: number;
   presentCount: number;
+  newlyDeductedCount: number;
+  refundedCount: number;
   syncedHonors: number;
   lockedHonors: number;
   honorError?: string;
@@ -2427,86 +2531,104 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
   const cleanDate = clampStr(input.sessionDate, 20);
   const slot: SessionSlot = input.sessionSlot || 'Sore';
   const presentCount = input.entries.filter((e) => e.status === 'Hadir').length;
+  let newlyDeductedCount = 0;
+  let refundedCount = 0;
 
-  // Chunk into small batches of 5 members so Firestore security rules never exceed
-  // per-batch exists()/get() document lookup limits for coaches.
+  // Chunk into small transactions of 5 members so Firestore security rules never exceed
+  // per-batch exists()/get() document lookup limits while keeping quota updates atomic.
   const CHUNK_SIZE = 5;
   for (let i = 0; i < input.entries.length; i += CHUNK_SIZE) {
     const chunk = input.entries.slice(i, i + CHUNK_SIZE);
-    const batch = writeBatch(db);
-
-    for (const entry of chunk) {
-      const slotSuffix = slot.toLowerCase();
-      const attId = `att_${entry.member.id}_${cleanDate.replace(/[^0-9]/g, '')}_${slotSuffix}`.slice(0, 120);
-      const attRef = doc(db, 'attendance', attId);
-      let wasPresent = false;
-      let existed = false;
-      try {
-        const existingSnap = await getDoc(attRef);
-        if (existingSnap.exists()) {
-          existed = true;
-          wasPresent = existingSnap.data().status === 'Hadir';
-        }
-      } catch {
-        existed = false;
-      }
-
-      const isPresent = entry.status === 'Hadir';
-      const delta =
-        entry.member.sessionQuota > 0
-          ? (isPresent ? 1 : 0) - (wasPresent ? 1 : 0)
-          : 0;
-      const nextUsed = Math.max(0, Math.min(1000, entry.member.sessionUsed + delta));
-      const sessionNum = entry.member.sessionQuota > 0 ? nextUsed : 0;
-      const cleanCoachEmail = clampStr((entry.coachEmail || '').toLowerCase(), 160);
-      const cleanCoachName = clampStr(entry.coachName || 'Pelatih', 80);
-
-      if (existed) {
-        batch.update(attRef, {
-          memberCode: sanitizeMemberCode(entry.member.memberCode),
-          memberName: clampStr(entry.member.fullName, 100),
-          programLevel: entry.member.programLevel,
-          sessionNumber: sessionNum,
-          totalSessions: entry.member.sessionQuota,
-          sessionDate: cleanDate,
-          sessionSlot: slot,
-          status: entry.status,
-          materialCovered: 'Absensi Harian',
-          coachName: cleanCoachName,
-          coachEmail: cleanCoachEmail,
-          notes: clampStr(entry.notes || '', 250),
-          visibility: 'public',
-        });
-      } else {
-        batch.set(attRef, {
-          memberId: entry.member.id,
-          memberCode: sanitizeMemberCode(entry.member.memberCode),
-          memberName: clampStr(entry.member.fullName, 100),
-          programLevel: entry.member.programLevel,
-          sessionNumber: sessionNum,
-          totalSessions: entry.member.sessionQuota,
-          sessionDate: cleanDate,
-          sessionSlot: slot,
-          status: entry.status,
-          materialCovered: 'Absensi Harian',
-          coachName: cleanCoachName,
-          coachEmail: cleanCoachEmail,
-          notes: clampStr(entry.notes || '', 250),
-          visibility: 'public',
-          createdAt: serverTimestamp(),
-        });
-      }
-
-      if (delta !== 0) {
-        batch.update(doc(db, 'members', entry.member.id), {
-          sessionUsed: nextUsed,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    }
 
     try {
-      await batch.commit();
+      const chunkDelta = await runTransaction(db, async (tx) => {
+        let localDeducted = 0;
+        let localRefunded = 0;
+
+        // Phase 1: Read all attendance + member docs before any writes
+        const snaps = await Promise.all(
+          chunk.map(async (entry) => {
+            const attId = entry.existingDocId || makeAttendanceDocId(entry.member.id, cleanDate, slot);
+            const attRef = doc(db, 'attendance', attId);
+            const memberRef = doc(db, 'members', entry.member.id);
+            const [attSnap, memberSnap] = await Promise.all([
+              tx.get(attRef),
+              tx.get(memberRef),
+            ]);
+            return { entry, attRef, memberRef, attSnap, memberSnap };
+          })
+        );
+
+        // Phase 2: Compute idempotent deltas and apply writes
+        for (const { entry, attRef, memberRef, attSnap, memberSnap } of snaps) {
+          const existed = attSnap.exists();
+          const existingData = existed ? (attSnap.data() as Omit<Attendance, 'id'>) : null;
+          const memberData = memberSnap.exists()
+            ? (memberSnap.data() as Omit<Member, 'id'>)
+            : entry.member;
+
+          const quota = Math.max(0, Number(memberData.sessionQuota) || 0);
+          const currentUsed = Math.max(0, Number(memberData.sessionUsed) || 0);
+          const wasPresent = existingData?.status === 'Hadir';
+          const isPresent = entry.status === 'Hadir';
+          const delta = quota > 0 ? (isPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
+          const nextUsed = Math.max(0, Math.min(1000, currentUsed + delta));
+
+          if (delta > 0) localDeducted += 1;
+          if (delta < 0) localRefunded += 1;
+
+          const sessionNum =
+            quota > 0
+              ? isPresent
+                ? delta === 0 && existingData?.sessionNumber
+                  ? existingData.sessionNumber
+                  : nextUsed
+                : 0
+              : 0;
+          const cleanCoachId = clampStr(entry.coachId || existingData?.coachId || '', 128);
+          const cleanCoachEmail = clampStr((entry.coachEmail || '').toLowerCase(), 160);
+          const cleanCoachName = clampStr(entry.coachName || 'Pelatih', 80);
+
+          const payload = {
+            memberCode: sanitizeMemberCode(memberData.memberCode || entry.member.memberCode),
+            memberName: clampStr(memberData.fullName || entry.member.fullName, 100),
+            programLevel: memberData.programLevel || entry.member.programLevel,
+            sessionNumber: sessionNum,
+            totalSessions: quota,
+            sessionDate: cleanDate,
+            sessionSlot: slot,
+            status: entry.status,
+            materialCovered: existingData?.materialCovered || 'Absensi Harian',
+            coachId: cleanCoachId,
+            coachName: cleanCoachName,
+            coachEmail: cleanCoachEmail,
+            notes: clampStr(entry.notes || '', 250),
+            visibility: 'public' as const,
+          };
+
+          if (existed) {
+            tx.update(attRef, payload);
+          } else {
+            tx.set(attRef, {
+              memberId: entry.member.id,
+              ...payload,
+              createdAt: serverTimestamp(),
+            });
+          }
+
+          if (memberSnap.exists() && delta !== 0) {
+            tx.update(memberRef, {
+              sessionUsed: nextUsed,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        return { localDeducted, localRefunded };
+      });
+
+      newlyDeductedCount += chunkDelta.localDeducted;
+      refundedCount += chunkDelta.localRefunded;
     } catch (error) {
       handleFirestoreError(error, OperationType.WRITE, `daily_attendance_${cleanDate}_${slot}`);
     }
@@ -2527,6 +2649,8 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
     return {
       savedCount: input.entries.length,
       presentCount,
+      newlyDeductedCount,
+      refundedCount,
       syncedHonors: syncRes.synced,
       lockedHonors: syncRes.locked,
     };
@@ -2534,6 +2658,8 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
     return {
       savedCount: input.entries.length,
       presentCount,
+      newlyDeductedCount,
+      refundedCount,
       syncedHonors: 0,
       lockedHonors: 0,
       honorError: formatFriendlyError(error, 'Honor otomatis belum tersinkron'),

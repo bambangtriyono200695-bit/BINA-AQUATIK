@@ -139,6 +139,7 @@
         "sessionDate": { "type": "string", "maxLength": 20 },
         "status": { "type": "string", "enum": ["Hadir", "Izin", "Sakit", "Alfa"] },
         "materialCovered": { "type": "string", "maxLength": 160 },
+        "coachId": { "type": "string", "maxLength": 128 },
         "coachName": { "type": "string", "maxLength": 80 },
         "coachEmail": { "type": "string", "maxLength": 160 },
         "sessionSlot": { "type": "string", "enum": ["Pagi", "Siang", "Sore", "Malam"] },

@@ -60,6 +60,7 @@ interface AttendanceViewProps {
   coachAccounts?: CoachAccount[];
   coaches?: Coach[];
   isCoachOnly?: boolean;
+  coachId?: string;
   coachEmail?: string;
   coachDisplayName?: string;
   assignedLevels?: ProgramLevel[];
@@ -69,6 +70,7 @@ interface AttendanceViewProps {
 
 interface CoachOption {
   value: string; // email if account, or `name::CoachName` if directory-only
+  coachId: string;
   email: string;
   name: string;
 }
@@ -79,6 +81,7 @@ export function AttendanceView({
   coachAccounts = [],
   coaches = [],
   isCoachOnly = false,
+  coachId,
   coachEmail,
   coachDisplayName,
   assignedLevels,
@@ -106,16 +109,27 @@ export function AttendanceView({
     if (isCoachOnly && coachEmail) {
       const cleanEmail = coachEmail.trim().toLowerCase();
       const myName = coachDisplayName || 'Pelatih';
-      opts.push({ value: cleanEmail, email: cleanEmail, name: myName });
+      opts.push({
+        value: cleanEmail,
+        coachId: coachId || cleanEmail,
+        email: cleanEmail,
+        name: myName,
+      });
       seenEmails.add(cleanEmail);
       seenNames.add(myName.toLowerCase());
     }
 
     if (!isCoachOnly) {
+      const loggedEmail = (coachEmail || '').trim().toLowerCase();
       for (const acc of coachAccounts) {
         const cleanEmail = acc.email.trim().toLowerCase();
         if (!cleanEmail || seenEmails.has(cleanEmail)) continue;
-        opts.push({ value: cleanEmail, email: cleanEmail, name: acc.name });
+        opts.push({
+          value: cleanEmail,
+          coachId: cleanEmail === loggedEmail && coachId ? coachId : acc.id || cleanEmail,
+          email: cleanEmail,
+          name: acc.name,
+        });
         seenEmails.add(cleanEmail);
         seenNames.add(acc.name.toLowerCase());
       }
@@ -123,19 +137,26 @@ export function AttendanceView({
 
     for (const c of coaches) {
       if (seenNames.has(c.name.toLowerCase())) continue;
-      opts.push({ value: `name::${c.name}`, email: '', name: c.name });
+      opts.push({
+        value: `name::${c.name}`,
+        coachId: c.id || `coach_${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        email: '',
+        name: c.name,
+      });
       seenNames.add(c.name.toLowerCase());
     }
 
     if (opts.length === 0) {
+      const cleanEmail = coachEmail ? coachEmail.trim().toLowerCase() : '';
       opts.push({
-        value: coachEmail ? coachEmail.trim().toLowerCase() : 'name::Pelatih',
-        email: coachEmail ? coachEmail.trim().toLowerCase() : '',
+        value: cleanEmail || 'name::Pelatih',
+        coachId: coachId || cleanEmail || 'pelatih',
+        email: cleanEmail,
         name: coachDisplayName || 'Pelatih',
       });
     }
     return opts;
-  }, [isCoachOnly, coachEmail, coachDisplayName, coachAccounts, coaches]);
+  }, [isCoachOnly, coachId, coachEmail, coachDisplayName, coachAccounts, coaches]);
 
   const defaultCoachOption = useMemo<CoachOption>(() => {
     if (isCoachOnly && coachEmail) {
@@ -160,6 +181,7 @@ export function AttendanceView({
   const [memberSearch, setMemberSearch] = useState('');
 
   const [levelFilter, setLevelFilter] = useState<'Semua' | ProgramLevel>('Semua');
+  const [onlyLowQuotaLogs, setOnlyLowQuotaLogs] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
 
   // Single-record add modal state
@@ -262,18 +284,45 @@ export function AttendanceView({
     [scopedMembers, selectedMemberId]
   );
 
+  const memberById = useMemo(() => {
+    const map = new Map<string, Member>();
+    for (const m of members) map.set(m.id, m);
+    return map;
+  }, [members]);
+
   const packageMembers = useMemo(
     () => scopedMembers.filter((m) => m.sessionQuota > 0 && m.status === 'Aktif'),
     [scopedMembers]
   );
 
+  const lowQuotaMembersCount = useMemo(
+    () => packageMembers.filter((m) => Math.max(0, m.sessionQuota - m.sessionUsed) <= 2).length,
+    [packageMembers]
+  );
+
+  const getRemainingForAttendance = (att: Attendance): number | null => {
+    const m = memberById.get(att.memberId);
+    if (m && m.sessionQuota > 0) {
+      return Math.max(0, m.sessionQuota - m.sessionUsed);
+    }
+    if (att.totalSessions > 0) {
+      return Math.max(0, att.totalSessions - att.sessionNumber);
+    }
+    return null;
+  };
+
   const filteredLogs = useMemo(
     () =>
       attendance.filter((a) => {
         if (hasRestrictedLevels && !allowedLevels.includes(a.programLevel)) return false;
-        return levelFilter === 'Semua' || a.programLevel === levelFilter;
+        if (levelFilter !== 'Semua' && a.programLevel !== levelFilter) return false;
+        if (onlyLowQuotaLogs) {
+          const rem = getRemainingForAttendance(a);
+          return rem !== null && rem <= 2;
+        }
+        return true;
       }),
-    [attendance, levelFilter, hasRestrictedLevels, allowedLevels]
+    [attendance, levelFilter, hasRestrictedLevels, allowedLevels, onlyLowQuotaLogs, memberById]
   );
 
   const presentCount = batchMembers.filter((m) => statusMap[m.id] === 'Hadir').length;
@@ -296,12 +345,20 @@ export function AttendanceView({
     try {
       const entries = batchMembers.map((m) => {
         const chosen = resolveCoachOption(coachValMap[m.id] || defaultCoachOption.value);
+        const existing = attendance.find(
+          (a) =>
+            a.memberId === m.id &&
+            a.sessionDate === batchDate &&
+            (a.sessionSlot || 'Sore') === batchSlot
+        );
         return {
           member: m,
           status: statusMap[m.id] || 'Alfa',
+          coachId: chosen.coachId || (isCoachOnly ? coachId : undefined),
           coachEmail: chosen.email,
           coachName: chosen.name,
           notes: noteMap[m.id] || '',
+          existingDocId: existing?.id,
         };
       });
 
@@ -315,6 +372,15 @@ export function AttendanceView({
         isAdmin: !isCoachOnly,
         filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
       });
+
+      let quotaNote = '';
+      if (res.newlyDeductedCount > 0) {
+        quotaNote += ` Sisa pertemuan berkurang 1 untuk ${res.newlyDeductedCount} peserta paket.`;
+      } else if (res.refundedCount > 0) {
+        quotaNote += ` Sisa pertemuan dikembalikan +1 untuk ${res.refundedCount} peserta paket.`;
+      } else if (res.presentCount > 0) {
+        quotaNote += ' Sisa pertemuan tidak dikurangi dua kali.';
+      }
 
       let honorNote = '';
       if (res.honorError) {
@@ -331,7 +397,7 @@ export function AttendanceView({
         }
         setFeedback({
           type: 'success',
-          text: `Absensi berhasil disimpan! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount}/${res.savedCount} hadir.${honorNote}`,
+          text: `Absensi berhasil disimpan! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount}/${res.savedCount} hadir.${quotaNote}${honorNote}`,
         });
       }
       await onRefreshData();
@@ -380,33 +446,35 @@ export function AttendanceView({
     setFeedback(null);
     try {
       const chosen = resolveCoachOption(singleCoachVal);
-      const shouldConsume = status === 'Hadir' && selectedMember.sessionQuota > 0;
-      const newUsed = shouldConsume
-        ? selectedMember.sessionUsed + 1
-        : selectedMember.sessionUsed;
-      const sessionNum =
+      const existingSameSession = attendance.find(
+        (a) =>
+          a.memberId === selectedMember.id &&
+          a.sessionDate === sessionDate &&
+          (a.sessionSlot || 'Sore') === sessionSlot
+      );
+      const projectedSessionNum =
         selectedMember.sessionQuota > 0
-          ? newUsed
+          ? selectedMember.sessionUsed + (status === 'Hadir' ? 1 : 0)
           : attendance.filter((a) => a.memberId === selectedMember.id).length + 1;
 
-      await logAttendanceWithQuotaUpdate(
+      const saveRes = await logAttendanceWithQuotaUpdate(
         {
           memberId: selectedMember.id,
           memberCode: selectedMember.memberCode,
           memberName: selectedMember.fullName,
           programLevel: selectedMember.programLevel,
-          sessionNumber: sessionNum,
+          sessionNumber: projectedSessionNum,
           totalSessions: selectedMember.sessionQuota,
           sessionDate,
           sessionSlot,
           status,
           materialCovered,
+          coachId: chosen.coachId || (isCoachOnly ? coachId : undefined),
           coachName: chosen.name,
           coachEmail: chosen.email,
           notes,
         },
-        shouldConsume,
-        newUsed
+        { existingDocId: existingSameSession?.id }
       );
 
       let honorWarning = '';
@@ -430,12 +498,28 @@ export function AttendanceView({
           type: 'warning',
           text: `Absensi berhasil disimpan (${selectedMember.fullName}), namun ${honorWarning}`,
         });
+      } else if (saveRes.sessionQuota > 0) {
+        const remAfter = Math.max(0, saveRes.sessionQuota - saveRes.sessionUsed);
+        if (saveRes.delta > 0) {
+          setFeedback({
+            type: 'success',
+            text: `Absensi berhasil disimpan. Sisa pertemuan ${selectedMember.fullName} berkurang 1 (terpakai ${saveRes.sessionUsed}/${saveRes.sessionQuota}, sisa ${remAfter}).`,
+          });
+        } else if (saveRes.delta < 0) {
+          setFeedback({
+            type: 'success',
+            text: `Absensi ${selectedMember.fullName} diperbarui. Sisa pertemuan kembali +1 (terpakai ${saveRes.sessionUsed}/${saveRes.sessionQuota}, sisa ${remAfter}).`,
+          });
+        } else {
+          setFeedback({
+            type: 'success',
+            text: `Absensi ${selectedMember.fullName} diperbarui tanpa mengurangi sisa pertemuan dua kali (terpakai ${saveRes.sessionUsed}/${saveRes.sessionQuota}, sisa ${remAfter}).`,
+          });
+        }
       } else {
         setFeedback({
           type: 'success',
-          text: shouldConsume
-            ? `Absensi berhasil disimpan. Pertemuan ${selectedMember.fullName} menjadi ${newUsed}/${selectedMember.sessionQuota}. Honor otomatis tercatat.`
-            : `Absensi berhasil disimpan untuk ${selectedMember.fullName}.`,
+          text: `Absensi berhasil disimpan untuk ${selectedMember.fullName}.`,
         });
       }
       await onRefreshData();
@@ -473,11 +557,12 @@ export function AttendanceView({
     try {
       const chosen = resolveCoachOption(editCoachVal);
       const member = members.find((m) => m.id === editingAtt.memberId);
-      await updateAttendanceRecord(
+      const editRes = await updateAttendanceRecord(
         editingAtt,
         {
           status: editStatus,
           sessionSlot: editSlot,
+          coachId: chosen.coachId || editingAtt.coachId || (isCoachOnly ? coachId : undefined),
           coachName: chosen.name,
           coachEmail: chosen.email,
           notes: editNotes,
@@ -504,9 +589,17 @@ export function AttendanceView({
       });
 
       setEditingAtt(null);
+      const editQuotaMsg =
+        editRes.sessionQuota > 0
+          ? editRes.delta === 0
+            ? ' Sisa pertemuan tidak berkurang dua kali.'
+            : editRes.delta > 0
+              ? ` Sisa pertemuan menjadi ${Math.max(0, editRes.sessionQuota - editRes.sessionUsed)} sesi.`
+              : ` Sisa pertemuan dikembalikan menjadi ${Math.max(0, editRes.sessionQuota - editRes.sessionUsed)} sesi.`
+          : '';
       setFeedback({
         type: 'success',
-        text: `Absensi berhasil diperbarui (${editingAtt.memberName} · ${formatDateID(editingAtt.sessionDate)}) & honor otomatis disesuaikan.`,
+        text: `Absensi berhasil diperbarui (${editingAtt.memberName} · ${formatDateID(editingAtt.sessionDate)}).${editQuotaMsg} Honor otomatis disesuaikan.`,
       });
       await onRefreshData();
     } catch (err) {
@@ -561,11 +654,15 @@ export function AttendanceView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-bold text-slate-900">Absensi Harian &amp; Sesi</h1>
+          <h1 className="text-2xl font-bold text-slate-900">
+            {isCoachOnly ? 'Absensi Harian & Sesi' : 'Absensi Peserta'}
+          </h1>
           <p className="text-sm text-slate-500 mt-0.5">
             {hasRestrictedLevels
-              ? `Anda dapat mengisi absensi untuk kelas yang Anda pegang: ${allowedLevels.join(', ')}.`
-              : 'Pilih status kehadiran dan coach pengajar per atlet. Honor otomatis terhitung hanya untuk atlet Hadir.'}
+              ? `Pelatih: ${defaultCoachOption.name} · Kelas yang Anda pegang: ${allowedLevels.join(', ')}.`
+              : isCoachOnly
+                ? `Pelatih login: ${defaultCoachOption.name}. Setiap absensi otomatis terhubung ke akun Anda.`
+                : 'Pantau kehadiran peserta, coach pengajar (nama & ID), dan sisa pertemuan paket secara otomatis.'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -760,12 +857,24 @@ export function AttendanceView({
                         <p className="text-sm font-semibold text-slate-900 truncate">
                           {m.fullName}
                         </p>
-                        <p className="text-[11px] text-slate-500 tabular-nums">
+                        <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 tabular-nums">
                           <span className={`font-semibold ${statusTextColor(st)}`}>
                             {st === 'Alfa' ? 'Tidak Hadir' : st}
                           </span>
-                          {rem !== null ? ` · Sisa ${rem} sesi` : ''}
-                        </p>
+                          {rem !== null ? (
+                            rem <= 2 ? (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-bold">
+                                Sisa {rem} sesi{rem === 0 ? ' · Habis' : ' · Perpanjang'}
+                              </span>
+                            ) : (
+                              <span className="text-sky-700 font-medium">
+                                · Sisa {rem} sesi
+                              </span>
+                            )
+                          ) : (
+                            <span className="text-slate-400">· Bulanan</span>
+                          )}
+                        </div>
                       </div>
                     </label>
 
@@ -862,36 +971,62 @@ export function AttendanceView({
       {/* Package Session Quota Grid */}
       {packageMembers.length > 0 && (
         <section className="space-y-3">
-          <h2 className="text-base font-bold text-slate-900">Pemantauan Kuota Paket Pertemuan</h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-base font-bold text-slate-900">Pemantauan Kuota Paket Pertemuan</h2>
+            {lowQuotaMembersCount > 0 && (
+              <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-xs font-semibold">
+                {lowQuotaMembersCount} peserta perlu perpanjang (sisa ≤ 2)
+              </span>
+            )}
+          </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {packageMembers.map((m) => {
               const rem = Math.max(0, m.sessionQuota - m.sessionUsed);
+              const isLow = rem <= 2;
               const pct = Math.min(100, Math.round((m.sessionUsed / m.sessionQuota) * 100));
               return (
-                <div key={m.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+                <div
+                  key={m.id}
+                  className={`rounded-xl p-4 space-y-3 border ${
+                    isLow
+                      ? 'bg-rose-50/40 border-rose-300'
+                      : 'bg-white border-slate-200'
+                  }`}
+                >
                   <div className="flex items-start justify-between gap-3">
-                    <div>
+                    <div className="min-w-0">
                       <p className="text-xs text-slate-500">
                         <span className="font-mono">{m.memberCode}</span> ·{' '}
                         <span className={`font-semibold ${levelTextColor(m.programLevel)}`}>
                           {m.programLevel}
                         </span>
                       </p>
-                      <h3 className="text-sm font-bold text-slate-900 mt-0.5">{m.fullName}</h3>
+                      <h3 className="text-sm font-bold text-slate-900 mt-0.5 truncate">{m.fullName}</h3>
                     </div>
-                    <span className={`text-sm font-mono font-bold tabular-nums ${rem <= 2 ? 'text-rose-700' : 'text-sky-700'}`}>
+                    <span
+                      className={`px-2 py-0.5 rounded-md text-xs font-mono font-bold tabular-nums shrink-0 ${
+                        isLow
+                          ? 'bg-rose-100 text-rose-800 border border-rose-300'
+                          : 'bg-sky-50 text-sky-700 border border-sky-200'
+                      }`}
+                    >
                       Sisa {rem}
                     </span>
                   </div>
                   <div className="space-y-1">
                     <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
                       <div
-                        className={`h-full ${rem <= 2 ? 'bg-amber-500' : 'bg-sky-600'}`}
+                        className={`h-full ${isLow ? 'bg-rose-600' : 'bg-sky-600'}`}
                         style={{ width: `${pct}%` }}
                       />
                     </div>
-                    <p className="text-xs text-slate-500 tabular-nums">
+                    <p className="text-xs text-slate-600 tabular-nums">
                       Terpakai {m.sessionUsed} dari {m.sessionQuota} pertemuan
+                      {isLow && (
+                        <span className="ml-1.5 font-semibold text-rose-700">
+                          · {rem === 0 ? 'Paket habis!' : 'Perlu perpanjang'}
+                        </span>
+                      )}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -907,13 +1042,13 @@ export function AttendanceView({
                         type="button"
                         onClick={() => handleExtend(m, 8)}
                         title="Tambah paket 8 pertemuan"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors cursor-pointer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
                         +8 Sesi
                       </button>
                     )}
-                    {!isCoachOnly && rem <= 1 && (
+                    {!isCoachOnly && isLow && (
                       <button
                         type="button"
                         onClick={() => setReminderMember(m)}
@@ -935,21 +1070,36 @@ export function AttendanceView({
       <section className="space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <h2 className="text-base font-bold text-slate-900">Riwayat Pertemuan &amp; Kehadiran</h2>
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-            {(['Semua', ...allowedLevels] as const).map((lvl) => (
+          <div className="flex flex-wrap items-center gap-2">
+            {packageMembers.length > 0 && (
               <button
-                key={lvl}
                 type="button"
-                onClick={() => setLevelFilter(lvl)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  levelFilter === lvl
-                    ? 'bg-white text-slate-900 shadow-sm'
-                    : 'text-slate-600 hover:text-slate-900'
+                onClick={() => setOnlyLowQuotaLogs((v) => !v)}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  onlyLowQuotaLogs
+                    ? 'bg-rose-600 text-white border-rose-600'
+                    : 'bg-rose-50 text-rose-800 border-rose-200 hover:bg-rose-100'
                 }`}
               >
-                {lvl}
+                Sisa ≤ 2 Sesi
               </button>
-            ))}
+            )}
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+              {(['Semua', ...allowedLevels] as const).map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  onClick={() => setLevelFilter(lvl)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    levelFilter === lvl
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {lvl}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
 
@@ -967,16 +1117,20 @@ export function AttendanceView({
                   <tr>
                     <th className="text-left font-semibold px-4 py-3">Tanggal &amp; Sesi</th>
                     <th className="text-left font-semibold px-4 py-3">Perenang</th>
-                    <th className="text-left font-semibold px-4 py-3">Coach</th>
+                    <th className="text-left font-semibold px-4 py-3">Pelatih</th>
                     <th className="text-left font-semibold px-4 py-3">Pertemuan</th>
+                    <th className="text-left font-semibold px-4 py-3">Sisa Pertemuan</th>
                     <th className="text-left font-semibold px-4 py-3">Materi / Catatan</th>
                     <th className="text-left font-semibold px-4 py-3">Status</th>
                     <th className="text-right font-semibold px-4 py-3">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredLogs.map((att) => (
-                    <tr key={att.id} className="hover:bg-slate-50/70">
+                  {filteredLogs.map((att) => {
+                    const rem = getRemainingForAttendance(att);
+                    const isLow = rem !== null && rem <= 2;
+                    return (
+                    <tr key={att.id} className={isLow ? 'bg-rose-50/30 hover:bg-rose-50/60' : 'hover:bg-slate-50/70'}>
                       <td className="px-4 py-3 text-xs text-slate-600 tabular-nums whitespace-nowrap">
                         <p className="font-medium text-slate-900">{formatDateID(att.sessionDate)}</p>
                         <p className="text-[11px] text-slate-500">Sesi {att.sessionSlot || 'Sore'}</p>
@@ -989,10 +1143,39 @@ export function AttendanceView({
                         </p>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
-                        {att.coachName || '-'}
+                        <p className="font-medium text-slate-900">{att.coachName || '-'}</p>
+                        {(att.coachId || att.coachEmail) && (
+                          <p
+                            title={att.coachId ? `ID Pelatih: ${att.coachId}${att.coachEmail ? ` (${att.coachEmail})` : ''}` : att.coachEmail}
+                            className="text-[10px] font-mono text-slate-400"
+                          >
+                            {att.coachId
+                              ? `ID: ${att.coachId.length > 14 ? `${att.coachId.slice(0, 12)}…` : att.coachId}`
+                              : att.coachEmail}
+                          </p>
+                        )}
                       </td>
                       <td className="px-4 py-3 font-mono text-xs font-semibold text-slate-800 tabular-nums whitespace-nowrap">
-                        {att.totalSessions > 0 ? `Ke-${att.sessionNumber} / ${att.totalSessions}` : `Sesi ${att.sessionNumber || '-'}`}
+                        {att.totalSessions > 0
+                          ? att.status === 'Hadir'
+                            ? `Ke-${att.sessionNumber} / ${att.totalSessions}`
+                            : '-'
+                          : att.sessionNumber > 0
+                            ? `Sesi ${att.sessionNumber}`
+                            : '-'}
+                      </td>
+                      <td className="px-4 py-3 whitespace-nowrap tabular-nums">
+                        {rem === null ? (
+                          <span className="text-xs text-slate-400">Bulanan</span>
+                        ) : isLow ? (
+                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-[11px] font-bold">
+                            Sisa {rem} {rem === 0 ? '· Habis' : '· Perpanjang'}
+                          </span>
+                        ) : (
+                          <span className="text-xs font-semibold text-sky-700">
+                            Sisa {rem} sesi
+                          </span>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <p className="text-slate-900">{att.materialCovered || '-'}</p>
@@ -1026,7 +1209,8 @@ export function AttendanceView({
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -1058,7 +1242,10 @@ export function AttendanceView({
               {scopedMembers.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.memberCode} — {m.fullName} ({m.programLevel}
-                  {m.sessionQuota > 0 ? ` · ${m.sessionUsed}/${m.sessionQuota}` : ''})
+                  {m.sessionQuota > 0
+                    ? ` · ${m.sessionUsed}/${m.sessionQuota}, sisa ${Math.max(0, m.sessionQuota - m.sessionUsed)}`
+                    : ''}
+                  )
                 </option>
               ))}
             </select>

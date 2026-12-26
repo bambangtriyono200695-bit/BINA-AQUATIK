@@ -293,7 +293,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'memberId', 'memberCode', 'memberName', 'programLevel',
           'sessionNumber', 'totalSessions', 'sessionDate', 'status',
-          'materialCovered', 'coachName', 'coachEmail', 'sessionSlot', 'notes', 'visibility', 'createdAt'
+          'materialCovered', 'coachId', 'coachName', 'coachEmail', 'sessionSlot', 'notes', 'visibility', 'createdAt'
         ]) &&
         isValidId(data.memberId) &&
         isStr(data.memberCode, 3, 32) &&
@@ -304,6 +304,7 @@ service cloud.firestore {
         isStr(data.sessionDate, 4, 20) &&
         data.status in ['Hadir', 'Izin', 'Sakit', 'Alfa'] &&
         isStr(data.materialCovered, 0, 160) &&
+        (!('coachId' in data) || isStr(data.coachId, 0, 128)) &&
         isStr(data.coachName, 0, 80) &&
         (!('coachEmail' in data) || isStr(data.coachEmail, 0, 160)) &&
         (!('sessionSlot' in data) || data.sessionSlot in ['Pagi', 'Siang', 'Sore', 'Malam']) &&
@@ -641,7 +642,7 @@ service cloud.firestore {
       allow update: if isValidId(attendanceId) && (isAdmin() || isCoach()) && isValidAttendance(incoming()) && incoming().memberId == existing().memberId && incoming().createdAt == existing().createdAt && incoming().diff(existing()).affectedKeys().hasOnly([
         'memberCode', 'memberName', 'programLevel', 'sessionNumber',
         'totalSessions', 'sessionDate', 'status', 'materialCovered',
-        'coachName', 'coachEmail', 'sessionSlot', 'notes', 'visibility'
+        'coachId', 'coachName', 'coachEmail', 'sessionSlot', 'notes', 'visibility'
       ]);
       allow delete: if isValidId(attendanceId) && isAdmin();
     }

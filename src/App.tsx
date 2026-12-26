@@ -359,7 +359,7 @@ function ClubApp() {
     { id: 'dashboard', label: 'Ringkasan Klub', icon: <LayoutDashboard className="w-4 h-4" />, roles: ['admin'] },
     { id: 'schedules', label: 'Jadwal Latihan', icon: <Calendar className="w-4 h-4" />, roles: ['coach'] },
     { id: 'members', label: 'Anggota & Atlet', icon: <Users className="w-4 h-4" />, roles: ['admin', 'coach'] },
-    { id: 'attendance', label: 'Absensi & Sesi', icon: <CalendarCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
+    { id: 'attendance', label: isAdmin ? 'Absensi Peserta' : 'Absensi & Sesi', icon: <CalendarCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
     { id: 'reportCards', label: 'Rapot', icon: <Award className="w-4 h-4" />, roles: ['admin', 'coach'] },
     { id: 'pb', label: 'Catatan PB', icon: <Timer className="w-4 h-4" />, roles: ['admin'] },
     { id: 'evaluations', label: isCoachOnly ? 'Penilaian & Catatan' : 'Evaluasi Harian', icon: <ClipboardCheck className="w-4 h-4" />, roles: ['admin', 'coach'] },
@@ -791,6 +791,7 @@ function ClubApp() {
                   coachAccounts={isAdmin ? coachAccounts : []}
                   coaches={coaches}
                   isCoachOnly={isCoachOnly}
+                  coachId={currentUser?.uid || undefined}
                   coachEmail={currentUser?.email || undefined}
                   coachDisplayName={isCoachOnly ? coachAccount?.name || currentUser?.displayName || undefined : undefined}
                   assignedLevels={isCoachOnly ? coachAccount?.assignedLevels : undefined}
