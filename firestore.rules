@@ -211,7 +211,7 @@ service cloud.firestore {
           'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'firstPaymentDate', 'gender',
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'firstPaymentDate', 'packageRenewedDate', 'gender',
           'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
           'sessionQuota', 'sessionUsed', 'visibility', 'createdAt', 'updatedAt'
         ]) &&
@@ -222,6 +222,7 @@ service cloud.firestore {
         data.birthYear is number && data.birthYear >= 1990 && data.birthYear <= 2026 &&
         (!('birthDate' in data) || isStr(data.birthDate, 0, 20)) &&
         (!('firstPaymentDate' in data) || isStr(data.firstPaymentDate, 0, 20)) &&
+        (!('packageRenewedDate' in data) || isStr(data.packageRenewedDate, 0, 20)) &&
         data.gender in ['Putra', 'Putri'] &&
         isProgramLevel(data.programLevel) &&
         isStr(data.groupName, 1, 60) &&
@@ -592,7 +593,7 @@ service cloud.firestore {
       allow create: if isValidId(memberId) && isAdmin() && isValidMember(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(memberId) && isValidMember(incoming()) && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time && (
         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
-          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'firstPaymentDate', 'gender',
+          'memberCode', 'fullName', 'nickname', 'birthYear', 'birthDate', 'firstPaymentDate', 'packageRenewedDate', 'gender',
           'programLevel', 'groupName', 'coachName', 'joinDate', 'status',
           'sessionQuota', 'sessionUsed', 'visibility', 'updatedAt'
         ])) ||

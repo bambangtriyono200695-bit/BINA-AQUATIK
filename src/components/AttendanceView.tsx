@@ -20,6 +20,7 @@ import {
   formatDateID,
   formatRupiah,
   getDayNameID,
+  getDefaultPackageQuota,
   getHonorSchemeForLevel,
   isPackageLevel,
   PROGRAM_LEVELS,
@@ -33,10 +34,11 @@ import {
   type SessionSlot,
 } from '../types/club';
 import {
+  correctMemberSessionQuota,
   deleteAttendanceRecord,
-  extendMemberSessionQuota,
   formatFriendlyError,
   logAttendanceWithQuotaUpdate,
+  renewMemberPackage,
   saveDailyBatchAttendanceAndHonor,
   syncCoachHonorsForDate,
   updateAttendanceRecord,
@@ -209,6 +211,22 @@ export function AttendanceView({
   const [modalError, setModalError] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [reminderMember, setReminderMember] = useState<Member | null>(null);
+
+  // Perpanjang Paket confirmation modal state
+  const [renewMember, setRenewMember] = useState<Member | null>(null);
+  const [renewTotal, setRenewTotal] = useState(8);
+  const [renewDate, setRenewDate] = useState(new Date().toISOString().slice(0, 10));
+  const [renewConfirmedPaid, setRenewConfirmedPaid] = useState(false);
+  const [renewBusy, setRenewBusy] = useState(false);
+  const [renewError, setRenewError] = useState<string | null>(null);
+
+  // Koreksi Manual modal state
+  const [correctMember, setCorrectMember] = useState<Member | null>(null);
+  const [corrUsed, setCorrUsed] = useState(0);
+  const [corrTotal, setCorrTotal] = useState(8);
+  const [corrRenewedDate, setCorrRenewedDate] = useState('');
+  const [corrBusy, setCorrBusy] = useState(false);
+  const [corrError, setCorrError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!allowedLevels.includes(batchLevel) && allowedLevels.length > 0) {
@@ -611,19 +629,81 @@ export function AttendanceView({
     }
   };
 
-  const handleExtend = async (m: Member, addSessions: number) => {
+  const openRenewModal = (m: Member) => {
+    setRenewMember(m);
+    setRenewTotal(getDefaultPackageQuota(m.programLevel));
+    setRenewDate(new Date().toISOString().slice(0, 10));
+    setRenewConfirmedPaid(false);
+    setRenewError(null);
+  };
+
+  const handleConfirmRenew = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renewMember) return;
+    if (!renewConfirmedPaid) {
+      setRenewError('Centang konfirmasi bahwa peserta sudah membayar perpanjangan paket.');
+      return;
+    }
+    const cleanTotal = Math.max(1, Math.min(1000, Math.round(Number(renewTotal) || 0)));
+    if (cleanTotal < 1) {
+      setRenewError('Total pertemuan paket baru minimal 1.');
+      return;
+    }
+    if (!renewDate) {
+      setRenewError('Pilih tanggal perpanjangan paket.');
+      return;
+    }
+    setRenewBusy(true);
+    setRenewError(null);
+    setFeedback(null);
     try {
-      await extendMemberSessionQuota(m.id, m.sessionQuota, addSessions);
+      await renewMemberPackage(renewMember.id, cleanTotal, renewDate);
       setFeedback({
         type: 'success',
-        text: `Kuota pertemuan ${m.fullName} ditambah +${addSessions} sesi.`,
+        text: `Paket ${renewMember.fullName} berhasil diperpanjang (${formatDateID(renewDate)}). Dimulai dari awal: terpakai 0 dari ${cleanTotal}, sisa ${cleanTotal}.`,
       });
+      setRenewMember(null);
       await onRefreshData();
     } catch (err) {
-      setFeedback({
-        type: 'error',
-        text: formatFriendlyError(err, 'Gagal menambah kuota pertemuan'),
+      setRenewError(formatFriendlyError(err, 'Gagal memperpanjang paket'));
+    } finally {
+      setRenewBusy(false);
+    }
+  };
+
+  const openCorrectModal = (m: Member) => {
+    setCorrectMember(m);
+    setCorrUsed(Math.max(0, m.sessionUsed));
+    setCorrTotal(Math.max(0, m.sessionQuota));
+    setCorrRenewedDate(m.packageRenewedDate || '');
+    setCorrError(null);
+  };
+
+  const handleSaveCorrection = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctMember) return;
+    const cleanTotal = Math.max(0, Math.min(1000, Math.round(Number(corrTotal) || 0)));
+    const cleanUsed = Math.max(0, Math.min(1000, Math.round(Number(corrUsed) || 0)));
+    setCorrBusy(true);
+    setCorrError(null);
+    setFeedback(null);
+    try {
+      await correctMemberSessionQuota(correctMember.id, {
+        sessionUsed: cleanUsed,
+        sessionQuota: cleanTotal,
+        packageRenewedDate: corrRenewedDate,
       });
+      const remAfter = Math.max(0, cleanTotal - cleanUsed);
+      setFeedback({
+        type: 'success',
+        text: `Koreksi manual ${correctMember.fullName} disimpan: terpakai ${cleanUsed} dari ${cleanTotal}, sisa ${remAfter}.`,
+      });
+      setCorrectMember(null);
+      await onRefreshData();
+    } catch (err) {
+      setCorrError(formatFriendlyError(err, 'Gagal menyimpan koreksi manual'));
+    } finally {
+      setCorrBusy(false);
     }
   };
 
@@ -1028,6 +1108,11 @@ export function AttendanceView({
                         </span>
                       )}
                     </p>
+                    {m.packageRenewedDate && (
+                      <p className="text-[11px] text-slate-500">
+                        Perpanjangan terakhir: {formatDateID(m.packageRenewedDate)}
+                      </p>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
@@ -1040,12 +1125,23 @@ export function AttendanceView({
                     {!isCoachOnly && (
                       <button
                         type="button"
-                        onClick={() => handleExtend(m, 8)}
-                        title="Tambah paket 8 pertemuan"
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                        onClick={() => openRenewModal(m)}
+                        title="Mulai paket baru dari 0 setelah peserta bayar"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-sky-800 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-lg transition-colors cursor-pointer"
                       >
                         <RefreshCw className="w-3.5 h-3.5" />
-                        +8 Sesi
+                        Perpanjang Paket
+                      </button>
+                    )}
+                    {!isCoachOnly && (
+                      <button
+                        type="button"
+                        onClick={() => openCorrectModal(m)}
+                        title="Koreksi manual terpakai, total, dan sisa pertemuan"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-100 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        Koreksi Manual
                       </button>
                     )}
                     {!isCoachOnly && isLow && (
@@ -1431,6 +1527,217 @@ export function AttendanceView({
             </button>
           </div>
         </form>
+      </Modal>
+
+      {/* Modal Konfirmasi Perpanjang Paket */}
+      <Modal
+        open={Boolean(renewMember)}
+        onClose={() => setRenewMember(null)}
+        title="Konfirmasi Perpanjang Paket"
+        subtitle={
+          renewMember
+            ? `${renewMember.fullName} · ${renewMember.programLevel}`
+            : ''
+        }
+      >
+        {renewMember && (
+          <form onSubmit={handleConfirmRenew} className="space-y-4">
+            <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg text-xs text-slate-700 space-y-1">
+              <p>
+                Paket saat ini:{' '}
+                <strong className="tabular-nums">
+                  Terpakai {renewMember.sessionUsed} dari {renewMember.sessionQuota}, sisa{' '}
+                  {Math.max(0, renewMember.sessionQuota - renewMember.sessionUsed)}
+                </strong>
+              </p>
+              {renewMember.packageRenewedDate && (
+                <p className="text-slate-500">
+                  Perpanjangan sebelumnya: {formatDateID(renewMember.packageRenewedDate)}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <FieldLabel required>Total Pertemuan Paket Baru</FieldLabel>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  max={1000}
+                  required
+                  value={renewTotal}
+                  onChange={(e) => setRenewTotal(Number(e.target.value))}
+                  className={`${inputClass} font-mono w-28`}
+                />
+                {[4, 8, 12].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => setRenewTotal(preset)}
+                    className={`px-3 py-2 text-xs font-semibold rounded-lg border cursor-pointer ${
+                      renewTotal === preset
+                        ? 'bg-sky-600 text-white border-sky-600'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    {preset} Sesi
+                  </button>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-500 mt-1">
+                Standar: Reguler / Pemula / Privat = 8 sesi · Privat Istimewa = 4 sesi.
+              </p>
+            </div>
+
+            <div>
+              <FieldLabel required>Tanggal Perpanjangan Paket</FieldLabel>
+              <input
+                type="date"
+                required
+                value={renewDate}
+                onChange={(e) => setRenewDate(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+
+            <div className="p-3 bg-sky-50 border border-sky-200 rounded-lg text-xs text-sky-900 space-y-1">
+              <p className="font-semibold">Paket baru akan dimulai dari awal (tidak ditambah ke paket lama):</p>
+              <p className="font-mono font-bold tabular-nums">
+                Terpakai 0 dari {Math.max(1, renewTotal || 0)}, sisa {Math.max(1, renewTotal || 0)}
+              </p>
+            </div>
+
+            <label className="flex items-start gap-2.5 text-xs text-slate-800 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={renewConfirmedPaid}
+                onChange={(e) => setRenewConfirmedPaid(e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
+              />
+              <span>
+                Saya konfirmasi <strong>{renewMember.fullName}</strong> sudah membayar perpanjangan paket ini.
+              </span>
+            </label>
+
+            {renewError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-900">
+                {renewError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setRenewMember(null)} className={secondaryBtnClass}>
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={renewBusy || !renewConfirmedPaid}
+                className={`${primaryBtnClass} disabled:opacity-50`}
+              >
+                {renewBusy ? 'Menyimpan...' : 'Konfirmasi & Mulai Paket Baru'}
+              </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Modal Koreksi Manual Kuota Pertemuan */}
+      <Modal
+        open={Boolean(correctMember)}
+        onClose={() => setCorrectMember(null)}
+        title="Koreksi Manual Pertemuan"
+        subtitle={
+          correctMember
+            ? `${correctMember.fullName} · ${correctMember.programLevel}`
+            : ''
+        }
+      >
+        {correctMember && (
+          <form onSubmit={handleSaveCorrection} className="space-y-4">
+            <p className="text-xs text-slate-600">
+              Gunakan jika ada kesalahan klik. Mengubah <strong>Sisa</strong> akan otomatis menyesuaikan <strong>Terpakai</strong>, dan sebaliknya.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <FieldLabel required>Terpakai</FieldLabel>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  required
+                  value={corrUsed}
+                  onChange={(e) => setCorrUsed(Math.max(0, Number(e.target.value) || 0))}
+                  className={`${inputClass} font-mono`}
+                />
+              </div>
+              <div>
+                <FieldLabel required>Total Paket</FieldLabel>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  required
+                  value={corrTotal}
+                  onChange={(e) => setCorrTotal(Math.max(0, Number(e.target.value) || 0))}
+                  className={`${inputClass} font-mono`}
+                />
+              </div>
+              <div>
+                <FieldLabel required>Sisa Pertemuan</FieldLabel>
+                <input
+                  type="number"
+                  min={0}
+                  max={1000}
+                  required
+                  value={Math.max(0, corrTotal - corrUsed)}
+                  onChange={(e) => {
+                    const nextRem = Math.max(0, Number(e.target.value) || 0);
+                    if (nextRem > corrTotal) {
+                      setCorrTotal(nextRem);
+                      setCorrUsed(0);
+                    } else {
+                      setCorrUsed(Math.max(0, corrTotal - nextRem));
+                    }
+                  }}
+                  className={`${inputClass} font-mono font-bold ${
+                    corrTotal - corrUsed <= 2 ? 'text-rose-700 border-rose-300 bg-rose-50/40' : 'text-sky-800'
+                  }`}
+                />
+              </div>
+            </div>
+
+            {corrUsed > corrTotal && (
+              <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900">
+                Terpakai melebihi total paket ({corrUsed}/{corrTotal}), sehingga sisa dihitung 0.
+              </div>
+            )}
+
+            <div>
+              <FieldLabel>Tanggal Perpanjangan Paket (opsional)</FieldLabel>
+              <input
+                type="date"
+                value={corrRenewedDate}
+                onChange={(e) => setCorrRenewedDate(e.target.value)}
+                className={inputClass}
+              />
+            </div>
+
+            {corrError && (
+              <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs font-medium text-rose-900">
+                {corrError}
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setCorrectMember(null)} className={secondaryBtnClass}>
+                Batal
+              </button>
+              <button type="submit" disabled={corrBusy} className={primaryBtnClass}>
+                {corrBusy ? 'Menyimpan...' : 'Simpan Koreksi'}
+              </button>
+            </div>
+          </form>
+        )}
       </Modal>
 
       <WhatsAppReminderModal

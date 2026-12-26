@@ -37,6 +37,7 @@
         "birthYear": { "type": "number" },
         "birthDate": { "type": "string", "maxLength": 20 },
         "firstPaymentDate": { "type": "string", "maxLength": 20 },
+        "packageRenewedDate": { "type": "string", "maxLength": 20 },
         "gender": { "type": "string", "enum": ["Putra", "Putri"] },
         "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
         "groupName": { "type": "string", "minLength": 1, "maxLength": 60 },

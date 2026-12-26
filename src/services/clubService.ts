@@ -568,6 +568,50 @@ export async function extendMemberSessionQuota(
   }
 }
 
+export async function renewMemberPackage(
+  memberId: string,
+  newPackageTotal: number,
+  renewedDate: string
+): Promise<void> {
+  const total = Math.max(1, Math.min(1000, Math.round(Number(newPackageTotal) || 1)));
+  const cleanDate = clampStr(renewedDate || new Date().toISOString().slice(0, 10), 20);
+  try {
+    await updateDoc(doc(db, 'members', memberId), {
+      sessionQuota: total,
+      sessionUsed: 0,
+      packageRenewedDate: cleanDate,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `members/${memberId}`);
+  }
+}
+
+export async function correctMemberSessionQuota(
+  memberId: string,
+  input: {
+    sessionUsed: number;
+    sessionQuota: number;
+    packageRenewedDate?: string;
+  }
+): Promise<void> {
+  const quota = Math.max(0, Math.min(1000, Math.round(Number(input.sessionQuota) || 0)));
+  const used = Math.max(0, Math.min(1000, Math.round(Number(input.sessionUsed) || 0)));
+  const payload: Record<string, unknown> = {
+    sessionQuota: quota,
+    sessionUsed: used,
+    updatedAt: serverTimestamp(),
+  };
+  if (input.packageRenewedDate !== undefined) {
+    payload.packageRenewedDate = clampStr(input.packageRenewedDate, 20);
+  }
+  try {
+    await updateDoc(doc(db, 'members', memberId), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `members/${memberId}`);
+  }
+}
+
 export async function deleteMemberRecord(memberId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'members', memberId));

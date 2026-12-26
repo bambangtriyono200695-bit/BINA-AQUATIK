@@ -40,6 +40,7 @@ export interface Member {
   birthYear: number;
   birthDate?: string;
   firstPaymentDate?: string;
+  packageRenewedDate?: string;
   gender: MemberGender;
   programLevel: ProgramLevel;
   groupName: string;
@@ -391,6 +392,11 @@ export function isMonthlySppLevel(level: ProgramLevel): boolean {
 
 export function isPackageLevel(level: ProgramLevel): boolean {
   return PACKAGE_LEVELS.includes(level);
+}
+
+export function getDefaultPackageQuota(level: ProgramLevel): number {
+  if (level === 'Privat Istimewa') return 4;
+  return 8;
 }
 export const STROKES: StrokeType[] = [
   'Bebas',
