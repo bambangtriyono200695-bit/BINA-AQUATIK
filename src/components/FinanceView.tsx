@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { CheckCircle2, Download, Plus, RefreshCw, Trash2, Wallet } from 'lucide-react';
 import {
+  buildMemberMap,
   formatDateID,
   formatRupiah,
   getEffectiveInvoiceStatus,
@@ -8,6 +9,7 @@ import {
   INVOICE_CATEGORIES,
   isMonthlySppLevel,
   isPackageLevel,
+  resolveMemberIdentity,
   SPP_MONTHLY_AMOUNT,
   type Invoice,
   type InvoiceCategory,
@@ -52,6 +54,7 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
   const [busy, setBusy] = useState(false);
   const [syncingSpp, setSyncingSpp] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
   const filtered = useMemo(
     () =>
@@ -133,13 +136,14 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
   };
 
   const handleMarkPaid = async (inv: Invoice) => {
+    const resolved = resolveMemberIdentity(memberMap, inv);
     await saveInvoice(
       {
         invoiceNumber: inv.invoiceNumber,
         memberId: inv.memberId,
-        memberCode: inv.memberCode,
-        memberName: inv.memberName,
-        programLevel: inv.programLevel,
+        memberCode: resolved.memberCode,
+        memberName: resolved.memberName,
+        programLevel: resolved.programLevel,
         parentUserId: inv.parentUserId,
         parentEmail: inv.parentEmail,
         title: inv.title,
@@ -170,7 +174,7 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            onClick={() => exportInvoicesCsv(filtered)}
+            onClick={() => exportInvoicesCsv(filtered, memberMap)}
             disabled={filtered.length === 0}
             className={secondaryBtnClass}
           >
@@ -282,16 +286,17 @@ export function FinanceView({ members, invoices, onRefreshData }: FinanceViewPro
                 {filtered.map((inv) => {
                   const effectiveStatus = getEffectiveInvoiceStatus(inv);
                   const deadline = getGraceEndDate(inv.dueDate);
+                  const id = resolveMemberIdentity(memberMap, inv);
                   return (
                     <tr key={inv.id} className="hover:bg-slate-50/70">
                       <td className="px-4 py-3 font-mono text-xs text-slate-600 tabular-nums whitespace-nowrap">
                         {inv.invoiceNumber}
                       </td>
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">{inv.memberName}</p>
+                        <p className="font-semibold text-slate-900">{id.memberName}</p>
                         <p className="text-xs text-slate-500">
-                          <span className="font-mono">{inv.memberCode}</span> ·{' '}
-                          <span className={levelTextColor(inv.programLevel)}>{inv.programLevel}</span>
+                          <span className="font-mono">{id.memberCode}</span> ·{' '}
+                          <span className={levelTextColor(id.programLevel)}>{id.programLevel}</span>
                         </p>
                       </td>
                       <td className="px-4 py-3">

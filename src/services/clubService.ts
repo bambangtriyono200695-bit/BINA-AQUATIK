@@ -2750,3 +2750,79 @@ export async function deleteCoachHonor(honorId: string): Promise<void> {
   }
 }
 
+/**
+ * Propagate canonical member identity (memberCode, memberName, programLevel)
+ * to all records linked via the same memberId without deleting any data or
+ * modifying memberId / createdAt.
+ */
+export async function syncMemberIdentityAcrossRecords(
+  memberId: string,
+  identity: {
+    memberCode: string;
+    fullName: string;
+    programLevel: ProgramLevel;
+  }
+): Promise<{ updatedCount: number; failedCollections: string[] }> {
+  const cleanCode = sanitizeMemberCode(identity.memberCode);
+  const cleanName = clampStr(identity.fullName, 100);
+  const cleanLevel = identity.programLevel;
+
+  const targets: { name: string; needsUpdatedAt: boolean; preserveLevel?: boolean }[] = [
+    { name: 'attendance', needsUpdatedAt: false, preserveLevel: true },
+    { name: 'invoices', needsUpdatedAt: true },
+    { name: 'report_cards', needsUpdatedAt: true },
+    { name: 'evaluations', needsUpdatedAt: false },
+    { name: 'pb_records', needsUpdatedAt: false },
+  ];
+
+  let updatedCount = 0;
+  const failedCollections: string[] = [];
+
+  for (const target of targets) {
+    try {
+      const snap = await getDocs(
+        query(collection(db, target.name), where('memberId', '==', memberId))
+      );
+      const toUpdate = snap.docs.filter((d) => {
+        const data = d.data() as {
+          memberCode?: string;
+          memberName?: string;
+          programLevel?: ProgramLevel;
+        };
+        if (target.preserveLevel) {
+          return data.memberCode !== cleanCode || data.memberName !== cleanName;
+        }
+        return (
+          data.memberCode !== cleanCode ||
+          data.memberName !== cleanName ||
+          data.programLevel !== cleanLevel
+        );
+      });
+
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < toUpdate.length; i += CHUNK_SIZE) {
+        const slice = toUpdate.slice(i, i + CHUNK_SIZE);
+        const batch = writeBatch(db);
+        for (const docSnap of slice) {
+          const patch: Record<string, unknown> = {
+            memberCode: cleanCode,
+            memberName: cleanName,
+          };
+          if (!target.preserveLevel) {
+            patch.programLevel = cleanLevel;
+          }
+          if (target.needsUpdatedAt) {
+            patch.updatedAt = serverTimestamp();
+          }
+          batch.update(docSnap.ref, patch);
+        }
+        await batch.commit();
+        updatedCount += slice.length;
+      }
+    } catch {
+      failedCollections.push(target.name);
+    }
+  }
+
+  return { updatedCount, failedCollections };
+}

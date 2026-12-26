@@ -398,6 +398,45 @@ export function getDefaultPackageQuota(level: ProgramLevel): number {
   if (level === 'Privat Istimewa') return 4;
   return 8;
 }
+
+export function buildMemberMap(members: Member[]): Map<string, Member> {
+  const map = new Map<string, Member>();
+  for (const m of members) {
+    map.set(m.id, m);
+  }
+  return map;
+}
+
+export function resolveMemberIdentity(
+  memberMap: Map<string, Member>,
+  rec: {
+    memberId: string;
+    memberCode: string;
+    memberName: string;
+    programLevel: ProgramLevel;
+  }
+): {
+  memberCode: string;
+  memberName: string;
+  programLevel: ProgramLevel;
+  member: Member | undefined;
+} {
+  const m = memberMap.get(rec.memberId);
+  if (!m) {
+    return {
+      memberCode: rec.memberCode,
+      memberName: rec.memberName,
+      programLevel: rec.programLevel,
+      member: undefined,
+    };
+  }
+  return {
+    memberCode: m.memberCode,
+    memberName: m.fullName,
+    programLevel: m.programLevel,
+    member: m,
+  };
+}
 export const STROKES: StrokeType[] = [
   'Bebas',
   'Punggung',

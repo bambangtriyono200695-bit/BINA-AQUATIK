@@ -30,6 +30,7 @@ import {
   promoteMemberLevel,
   saveMember,
   saveMemberPrivateContact,
+  syncMemberIdentityAcrossRecords,
 } from '../services/clubService';
 import { exportMembersCsv } from '../utils/exportCsv';
 import { detectDuplicateMembers } from '../utils/duplicateCheck';
@@ -200,7 +201,27 @@ export function MembersView({
         editing?.id
       );
       setModalOpen(false);
-      setFeedback(editing ? 'Data anggota berhasil diperbarui.' : 'Anggota baru berhasil ditambahkan.');
+      if (
+        editing &&
+        (editing.fullName !== fullName.trim() ||
+          editing.memberCode !== memberCode.trim().toUpperCase() ||
+          editing.programLevel !== programLevel)
+      ) {
+        const syncRes = await syncMemberIdentityAcrossRecords(editing.id, {
+          memberCode,
+          fullName,
+          programLevel,
+        });
+        const extra =
+          syncRes.updatedCount > 0
+            ? ` ${syncRes.updatedCount} catatan terkait (absensi, SPP, rapor, evaluasi, PB) ikut disinkronkan.`
+            : '';
+        setFeedback(`Data anggota berhasil diperbarui.${extra}`);
+      } else {
+        setFeedback(
+          editing ? 'Data anggota berhasil diperbarui.' : 'Anggota baru berhasil ditambahkan.'
+        );
+      }
       await onRefreshData();
     } catch (err) {
       setFeedback(err instanceof Error ? err.message : 'Gagal menyimpan anggota.');
@@ -234,7 +255,12 @@ export function MembersView({
     const next = getNextLevel(m.programLevel);
     if (!next) return;
     await promoteMemberLevel(m.id, next);
-    setFeedback(`${m.fullName} berhasil dinaikkan ke kelas ${next}.`);
+    await syncMemberIdentityAcrossRecords(m.id, {
+      memberCode: m.memberCode,
+      fullName: m.fullName,
+      programLevel: next,
+    });
+    setFeedback(`${m.fullName} berhasil dinaikkan ke kelas ${next} dan disinkronkan ke menu lain.`);
     await onRefreshData();
   };
 

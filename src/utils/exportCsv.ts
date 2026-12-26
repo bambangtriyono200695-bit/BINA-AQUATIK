@@ -2,6 +2,7 @@ import {
   formatDateID,
   getEffectiveInvoiceStatus,
   getGraceEndDate,
+  resolveMemberIdentity,
   type Attendance,
   type CoachHonor,
   type Invoice,
@@ -82,7 +83,10 @@ export function exportMembersCsv(members: Member[]): void {
   );
 }
 
-export function exportInvoicesCsv(invoices: Invoice[]): void {
+export function exportInvoicesCsv(
+  invoices: Invoice[],
+  memberMap?: Map<string, Member>
+): void {
   downloadCsvFile(
     `pembayaran-spp-basc-${todayStamp()}.csv`,
     [
@@ -99,24 +103,30 @@ export function exportInvoicesCsv(invoices: Invoice[]): void {
       'Tanggal Bayar',
       'Catatan',
     ],
-    invoices.map((i) => [
-      i.invoiceNumber,
-      i.memberCode,
-      i.memberName,
-      i.programLevel,
-      i.category,
-      i.period,
-      i.amount,
-      i.dueDate ? formatDateID(getGraceEndDate(i.dueDate)) : '',
-      getEffectiveInvoiceStatus(i),
-      i.paymentMethod || '',
-      i.paidDate || '',
-      i.notes || '',
-    ])
+    invoices.map((i) => {
+      const id = memberMap ? resolveMemberIdentity(memberMap, i) : i;
+      return [
+        i.invoiceNumber,
+        id.memberCode,
+        id.memberName,
+        id.programLevel,
+        i.category,
+        i.period,
+        i.amount,
+        i.dueDate ? formatDateID(getGraceEndDate(i.dueDate)) : '',
+        getEffectiveInvoiceStatus(i),
+        i.paymentMethod || '',
+        i.paidDate || '',
+        i.notes || '',
+      ];
+    })
   );
 }
 
-export function exportAttendanceCsv(attendance: Attendance[]): void {
+export function exportAttendanceCsv(
+  attendance: Attendance[],
+  memberMap?: Map<string, Member>
+): void {
   downloadCsvFile(
     `absensi-basc-${todayStamp()}.csv`,
     [
@@ -134,21 +144,24 @@ export function exportAttendanceCsv(attendance: Attendance[]): void {
       'Materi',
       'Catatan',
     ],
-    attendance.map((a) => [
-      a.sessionDate,
-      a.sessionSlot || 'Sore',
-      a.memberCode,
-      a.memberName,
-      a.programLevel,
-      a.status === 'Alfa' ? 'Tidak Hadir' : a.status,
-      a.sessionNumber,
-      a.totalSessions,
-      a.coachName,
-      a.coachId || '',
-      a.coachEmail || '',
-      a.materialCovered || '',
-      a.notes || '',
-    ])
+    attendance.map((a) => {
+      const id = memberMap ? resolveMemberIdentity(memberMap, a) : a;
+      return [
+        a.sessionDate,
+        a.sessionSlot || 'Sore',
+        id.memberCode,
+        id.memberName,
+        id.programLevel,
+        a.status === 'Alfa' ? 'Tidak Hadir' : a.status,
+        a.sessionNumber,
+        a.totalSessions,
+        a.coachName,
+        a.coachId || '',
+        a.coachEmail || '',
+        a.materialCovered || '',
+        a.notes || '',
+      ];
+    })
   );
 }
 

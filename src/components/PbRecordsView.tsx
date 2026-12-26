@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Search, Timer, Trash2, Trophy } from 'lucide-react';
 import {
+  buildMemberMap,
   COURSES,
   DISTANCES,
   formatDateID,
   formatMsToSwimTime,
   parseSwimTimeToMs,
+  resolveMemberIdentity,
   STROKES,
   type CourseType,
   type Member,
@@ -46,6 +48,7 @@ export function PbRecordsView({ members, pbRecords, onRefreshData }: PbRecordsVi
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -53,14 +56,15 @@ export function PbRecordsView({ members, pbRecords, onRefreshData }: PbRecordsVi
       if (strokeFilter !== 'Semua' && p.stroke !== strokeFilter) return false;
       if (courseFilter !== 'Semua' && p.course !== courseFilter) return false;
       if (!q) return true;
+      const id = resolveMemberIdentity(memberMap, p);
       return (
-        p.memberName.toLowerCase().includes(q) ||
-        p.memberCode.toLowerCase().includes(q) ||
+        id.memberName.toLowerCase().includes(q) ||
+        id.memberCode.toLowerCase().includes(q) ||
         p.eventName.toLowerCase().includes(q) ||
         p.meetName.toLowerCase().includes(q)
       );
     });
-  }, [pbRecords, search, strokeFilter, courseFilter]);
+  }, [pbRecords, memberMap, search, strokeFilter, courseFilter]);
 
   const rankingRows = useMemo(() => {
     const bestMap = new Map<string, PbRecord>();
@@ -133,7 +137,8 @@ export function PbRecordsView({ members, pbRecords, onRefreshData }: PbRecordsVi
   };
 
   const handleDelete = async (p: PbRecord) => {
-    if (!confirm(`Hapus catatan ${p.eventName} milik ${p.memberName}?`)) return;
+    const id = resolveMemberIdentity(memberMap, p);
+    if (!confirm(`Hapus catatan ${p.eventName} milik ${id.memberName}?`)) return;
     await deletePbRecord(p.id);
     await onRefreshData();
   };
@@ -247,13 +252,15 @@ export function PbRecordsView({ members, pbRecords, onRefreshData }: PbRecordsVi
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {(viewMode === 'semua' ? filtered : rankingRows).map((pb) => (
+                {(viewMode === 'semua' ? filtered : rankingRows).map((pb) => {
+                  const id = resolveMemberIdentity(memberMap, pb);
+                  return (
                   <tr key={pb.id} className="hover:bg-slate-50/70">
                     <td className="px-4 py-3">
-                      <p className="font-semibold text-slate-900">{pb.memberName}</p>
+                      <p className="font-semibold text-slate-900">{id.memberName}</p>
                       <p className="text-xs text-slate-500">
-                        <span className="font-mono">{pb.memberCode}</span> ·{' '}
-                        <span className={levelTextColor(pb.programLevel)}>{pb.programLevel}</span>
+                        <span className="font-mono">{id.memberCode}</span> ·{' '}
+                        <span className={levelTextColor(id.programLevel)}>{id.programLevel}</span>
                       </p>
                     </td>
                     <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">
@@ -289,7 +296,8 @@ export function PbRecordsView({ members, pbRecords, onRefreshData }: PbRecordsVi
                       </button>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

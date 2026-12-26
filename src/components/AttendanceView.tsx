@@ -24,6 +24,7 @@ import {
   getHonorSchemeForLevel,
   isPackageLevel,
   PROGRAM_LEVELS,
+  resolveMemberIdentity,
   SESSION_SLOTS,
   type Attendance,
   type AttendanceStatus,
@@ -332,8 +333,9 @@ export function AttendanceView({
   const filteredLogs = useMemo(
     () =>
       attendance.filter((a) => {
-        if (hasRestrictedLevels && !allowedLevels.includes(a.programLevel)) return false;
-        if (levelFilter !== 'Semua' && a.programLevel !== levelFilter) return false;
+        const id = resolveMemberIdentity(memberById, a);
+        if (hasRestrictedLevels && !allowedLevels.includes(id.programLevel)) return false;
+        if (levelFilter !== 'Semua' && id.programLevel !== levelFilter) return false;
         if (onlyLowQuotaLogs) {
           const rem = getRemainingForAttendance(a);
           return rem !== null && rem <= 2;
@@ -615,9 +617,10 @@ export function AttendanceView({
               ? ` Sisa pertemuan menjadi ${Math.max(0, editRes.sessionQuota - editRes.sessionUsed)} sesi.`
               : ` Sisa pertemuan dikembalikan menjadi ${Math.max(0, editRes.sessionQuota - editRes.sessionUsed)} sesi.`
           : '';
+      const updatedName = resolveMemberIdentity(memberById, editingAtt).memberName;
       setFeedback({
         type: 'success',
-        text: `Absensi berhasil diperbarui (${editingAtt.memberName} · ${formatDateID(editingAtt.sessionDate)}).${editQuotaMsg} Honor otomatis disesuaikan.`,
+        text: `Absensi berhasil diperbarui (${updatedName} · ${formatDateID(editingAtt.sessionDate)}).${editQuotaMsg} Honor otomatis disesuaikan.`,
       });
       await onRefreshData();
     } catch (err) {
@@ -708,7 +711,8 @@ export function AttendanceView({
   };
 
   const handleDelete = async (att: Attendance) => {
-    if (!confirm(`Hapus catatan absensi ${att.memberName} (${formatDateID(att.sessionDate)})?`)) return;
+    const resolved = resolveMemberIdentity(memberById, att);
+    if (!confirm(`Hapus catatan absensi ${resolved.memberName} (${formatDateID(att.sessionDate)})?`)) return;
     try {
       const member = members.find((m) => m.id === att.memberId);
       await deleteAttendanceRecord(att.id, { existing: att, member });
@@ -719,7 +723,7 @@ export function AttendanceView({
       });
       setFeedback({
         type: 'success',
-        text: `Absensi ${att.memberName} dihapus & honor otomatis diperbarui.`,
+        text: `Absensi ${resolved.memberName} dihapus & honor otomatis diperbarui.`,
       });
       await onRefreshData();
     } catch (err) {
@@ -749,7 +753,7 @@ export function AttendanceView({
           {!isCoachOnly && (
             <button
               type="button"
-              onClick={() => exportAttendanceCsv(filteredLogs)}
+              onClick={() => exportAttendanceCsv(filteredLogs, memberById)}
               disabled={filteredLogs.length === 0}
               className={secondaryBtnClass}
             >
@@ -1223,6 +1227,7 @@ export function AttendanceView({
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {filteredLogs.map((att) => {
+                    const id = resolveMemberIdentity(memberById, att);
                     const rem = getRemainingForAttendance(att);
                     const isLow = rem !== null && rem <= 2;
                     return (
@@ -1232,10 +1237,10 @@ export function AttendanceView({
                         <p className="text-[11px] text-slate-500">Sesi {att.sessionSlot || 'Sore'}</p>
                       </td>
                       <td className="px-4 py-3">
-                        <p className="font-semibold text-slate-900">{att.memberName}</p>
+                        <p className="font-semibold text-slate-900">{id.memberName}</p>
                         <p className="text-xs text-slate-500">
-                          <span className="font-mono">{att.memberCode}</span> ·{' '}
-                          <span className={levelTextColor(att.programLevel)}>{att.programLevel}</span>
+                          <span className="font-mono">{id.memberCode}</span> ·{' '}
+                          <span className={levelTextColor(id.programLevel)}>{id.programLevel}</span>
                         </p>
                       </td>
                       <td className="px-4 py-3 text-xs text-slate-700 whitespace-nowrap">
@@ -1453,7 +1458,7 @@ export function AttendanceView({
         title="Edit Catatan Absensi"
         subtitle={
           editingAtt
-            ? `${editingAtt.memberName} · ${formatDateID(editingAtt.sessionDate)}`
+            ? `${resolveMemberIdentity(memberById, editingAtt).memberName} · ${formatDateID(editingAtt.sessionDate)}`
             : ''
         }
       >

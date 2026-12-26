@@ -3,18 +3,24 @@ import {
   Banknote,
   CheckCircle2,
   Download,
+  Eye,
   RefreshCw,
   Settings2,
   Trash2,
+  Users,
 } from 'lucide-react';
 import {
+  buildMemberMap,
   formatDateID,
   formatMonthKeyID,
   formatRupiah,
   getDayNameID,
+  makeHonorDocId,
+  resolveMemberIdentity,
   type Attendance,
   type CoachAccount,
   type CoachHonor,
+  type Member,
 } from '../types/club';
 import {
   deleteCoachHonor,
@@ -26,6 +32,7 @@ import { exportCoachHonorsCsv } from '../utils/exportCsv';
 import {
   EmptyState,
   levelTextColor,
+  Modal,
   secondaryBtnClass,
 } from './UI';
 
@@ -33,6 +40,7 @@ interface CoachHonorViewProps {
   honors: CoachHonor[];
   coachAccounts?: CoachAccount[];
   attendance?: Attendance[];
+  members?: Member[];
   onGoToCoachAccounts: () => void;
   onRefreshData: () => Promise<void>;
 }
@@ -41,6 +49,7 @@ export function CoachHonorView({
   honors,
   coachAccounts = [],
   attendance = [],
+  members = [],
   onGoToCoachAccounts,
   onRefreshData,
 }: CoachHonorViewProps) {
@@ -49,6 +58,45 @@ export function CoachHonorView({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const [detailHonor, setDetailHonor] = useState<CoachHonor | null>(null);
+
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
+
+  const detailInfo = useMemo(() => {
+    if (!detailHonor) return null;
+    const hEmail = detailHonor.coachEmail.trim().toLowerCase();
+    const hSlot = detailHonor.sessionSlot || 'Sore';
+    const matchedAll = attendance.filter((a) => {
+      if (a.sessionDate !== detailHonor.sessionDate) return false;
+      const aSlot = a.sessionSlot || 'Sore';
+      if (aSlot !== hSlot) return false;
+      const aEmail = (a.coachEmail || '').trim().toLowerCase();
+      if (aEmail !== hEmail) return false;
+      return makeHonorDocId(hEmail, a.sessionDate, a.programLevel, aSlot) === detailHonor.id;
+    });
+    const presentRows = matchedAll
+      .filter((a) => a.status === 'Hadir')
+      .map((a) => {
+        const id = resolveMemberIdentity(memberMap, a);
+        return {
+          attId: a.id,
+          memberId: a.memberId,
+          memberName: id.memberName,
+          memberCode: id.memberCode,
+          programLevel: id.programLevel,
+          coachId: a.coachId || '',
+          notes: a.notes || '',
+        };
+      })
+      .sort((a, b) => a.memberName.localeCompare(b.memberName));
+    const nonPresentCount = matchedAll.length - presentRows.length;
+    const coachIdFound = matchedAll.find((a) => a.coachId)?.coachId || '';
+    return {
+      presentRows,
+      nonPresentCount,
+      coachIdFound,
+    };
+  }, [detailHonor, attendance, memberMap]);
 
   const monthHonors = useMemo(
     () =>
@@ -432,6 +480,15 @@ export function CoachHonorView({
                           </td>
                           <td className="px-4 py-3">
                             <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => setDetailHonor(h)}
+                                title="Lihat detail peserta hadir & perhitungan honor"
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-sky-800 bg-sky-50 hover:bg-sky-100 rounded-md cursor-pointer whitespace-nowrap"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                Lihat Detail
+                              </button>
                               {h.status !== 'Sudah Dibayar' && (
                                 <button
                                   type="button"
@@ -468,6 +525,170 @@ export function CoachHonorView({
           </section>
         </>
       )}
+
+      {/* Modal Detail Honor Pelatih */}
+      <Modal
+        open={Boolean(detailHonor)}
+        onClose={() => setDetailHonor(null)}
+        title="Detail Honor Sesi Pelatih"
+        subtitle={
+          detailHonor
+            ? `${detailHonor.dayName}, ${formatDateID(detailHonor.sessionDate)} · Sesi ${detailHonor.sessionSlot || 'Sore'}`
+            : ''
+        }
+      >
+        {detailHonor && detailInfo && (
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-xl p-3.5 text-xs">
+              <div>
+                <p className="text-slate-500">Tanggal</p>
+                <p className="font-semibold text-slate-900 mt-0.5 tabular-nums">
+                  {formatDateID(detailHonor.sessionDate)}
+                </p>
+                <p className="text-[11px] text-slate-500">{detailHonor.dayName}</p>
+              </div>
+              <div>
+                <p className="text-slate-500">Sesi</p>
+                <p className="font-semibold text-slate-900 mt-0.5">
+                  Sesi {detailHonor.sessionSlot || 'Sore'}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Kelas</p>
+                <p className={`font-semibold mt-0.5 ${levelTextColor(detailHonor.programLevel)}`}>
+                  {detailHonor.classLabel || detailHonor.programLevel}
+                </p>
+              </div>
+              <div>
+                <p className="text-slate-500">Status</p>
+                <p
+                  className={`font-semibold mt-0.5 ${
+                    detailHonor.status === 'Sudah Dibayar' ? 'text-emerald-700' : 'text-amber-700'
+                  }`}
+                >
+                  {detailHonor.status}
+                </p>
+                {detailHonor.paidDate && (
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    {formatDateID(detailHonor.paidDate)}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <p className="text-slate-500">Pelatih Pengajar</p>
+                <p className="text-sm font-bold text-slate-900 mt-0.5">{detailHonor.coachName}</p>
+                <p className="text-[11px] font-mono text-slate-500">{detailHonor.coachEmail}</p>
+              </div>
+              {detailInfo.coachIdFound && (
+                <div className="sm:text-right">
+                  <p className="text-[11px] text-slate-500">ID Pelatih</p>
+                  <p className="text-[11px] font-mono text-slate-700 break-all">
+                    {detailInfo.coachIdFound}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Rincian Perhitungan Honor */}
+            <div className="bg-sky-50 border border-sky-200 rounded-xl p-4 space-y-1.5">
+              <p className="text-xs font-bold text-sky-900">Perhitungan Honor</p>
+              {detailHonor.scheme === 'per_atlet' ? (
+                <p className="text-sm font-mono font-semibold text-sky-900 tabular-nums">
+                  {detailHonor.presentCount} atlet hadir × {formatRupiah(detailHonor.rate)} ={' '}
+                  <span className="font-bold text-slate-900">
+                    {formatRupiah(detailHonor.totalHonor)}
+                  </span>
+                </p>
+              ) : (
+                <p className="text-sm font-mono font-semibold text-sky-900 tabular-nums">
+                  1 sesi flat × {formatRupiah(detailHonor.rate)} ={' '}
+                  <span className="font-bold text-slate-900">
+                    {formatRupiah(detailHonor.totalHonor)}
+                  </span>
+                </p>
+              )}
+              <p className="text-[11px] text-sky-800">
+                {detailHonor.scheme === 'per_atlet'
+                  ? 'Skema Per Atlet Hadir: hanya peserta berstatus Hadir yang dihitung.'
+                  : `Skema Flat per Sesi: dihitung 1x per sesi kedatangan (${detailHonor.presentCount} peserta hadir).`}
+              </p>
+            </div>
+
+            {/* Daftar Peserta Hadir dari Absensi Peserta */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-bold text-slate-800 inline-flex items-center gap-1.5">
+                  <Users className="w-3.5 h-3.5 text-sky-700" />
+                  Peserta yang Diabsen Hadir ({detailInfo.presentRows.length})
+                </p>
+                {detailInfo.nonPresentCount > 0 && (
+                  <span className="text-[11px] text-slate-500">
+                    {detailInfo.nonPresentCount} Izin/Sakit/Alpa tidak dihitung
+                  </span>
+                )}
+              </div>
+
+              {detailInfo.presentRows.length === 0 ? (
+                <p className="text-xs text-slate-500 bg-slate-50 border border-dashed border-slate-200 rounded-lg p-3.5">
+                  Rincian nama peserta dari absensi untuk sesi ini tidak ditemukan di data absensi terbaru yang dimuat (kemungkinan catatan lama atau absensi telah dihapus). Total tercatat saat hitung honor: {detailHonor.presentCount} peserta hadir.
+                </p>
+              ) : (
+                <div className="border border-slate-200 rounded-xl overflow-hidden max-h-64 overflow-y-auto">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-50 text-slate-500 border-b border-slate-200 sticky top-0">
+                      <tr>
+                        <th className="text-left font-semibold px-3 py-2 w-10">No</th>
+                        <th className="text-left font-semibold px-3 py-2">Nama Peserta</th>
+                        <th className="text-left font-semibold px-3 py-2">Kelas</th>
+                        <th className="text-left font-semibold px-3 py-2">Catatan</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {detailInfo.presentRows.map((row, idx) => (
+                        <tr key={row.attId} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-2 font-mono text-slate-500 tabular-nums">
+                            {idx + 1}
+                          </td>
+                          <td className="px-3 py-2">
+                            <p className="font-semibold text-slate-900">{row.memberName}</p>
+                            <p className="text-[10px] font-mono text-slate-400">{row.memberCode}</p>
+                          </td>
+                          <td className="px-3 py-2 whitespace-nowrap">
+                            <span className={`font-semibold ${levelTextColor(row.programLevel)}`}>
+                              {row.programLevel}
+                            </span>
+                          </td>
+                          <td className="px-3 py-2 text-slate-500">{row.notes || '-'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {detailInfo.presentRows.length > 0 &&
+                detailInfo.presentRows.length !== detailHonor.presentCount && (
+                  <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">
+                    Jumlah peserta hadir di Absensi Peserta saat ini ({detailInfo.presentRows.length}) berbeda dengan angka tersimpan di catatan honor ({detailHonor.presentCount}). Jika status belum dibayar, klik tombol <strong>Sinkronkan Absensi</strong> untuk memperbarui.
+                  </p>
+                )}
+            </div>
+
+            <div className="flex justify-end pt-2">
+              <button
+                type="button"
+                onClick={() => setDetailHonor(null)}
+                className={secondaryBtnClass}
+              >
+                Tutup
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

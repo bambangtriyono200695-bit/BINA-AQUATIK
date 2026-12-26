@@ -1,9 +1,11 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { ArrowUpRight, ClipboardCheck, Plus, Trash2 } from 'lucide-react';
 import {
+  buildMemberMap,
   formatDateID,
   getNextLevel,
   RECOMMENDATIONS,
+  resolveMemberIdentity,
   type Evaluation,
   type Member,
   type RecommendationType,
@@ -12,6 +14,7 @@ import {
   deleteEvaluation,
   promoteMemberLevel,
   saveEvaluation,
+  syncMemberIdentityAcrossRecords,
 } from '../services/clubService';
 import {
   EmptyState,
@@ -52,6 +55,7 @@ export function EvaluationsView({
   const [evaluatedDate, setEvaluatedDate] = useState(new Date().toISOString().slice(0, 10));
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,7 +94,12 @@ export function EvaluationsView({
     const next = getNextLevel(member.programLevel);
     if (!next) return;
     await promoteMemberLevel(member.id, next);
-    setFeedback(`${member.fullName} dipromosikan ke kelas ${next}.`);
+    await syncMemberIdentityAcrossRecords(member.id, {
+      memberCode: member.memberCode,
+      fullName: member.fullName,
+      programLevel: next,
+    });
+    setFeedback(`${member.fullName} dipromosikan ke kelas ${next} dan disinkronkan ke menu lain.`);
     await onRefreshData();
   };
 
@@ -140,20 +149,21 @@ export function EvaluationsView({
                 ev.startTurnScore) /
                 5
             );
-            const member = members.find((m) => m.id === ev.memberId);
+            const id = resolveMemberIdentity(memberMap, ev);
+            const member = id.member;
             const nextLvl = member ? getNextLevel(member.programLevel) : null;
             return (
               <div key={ev.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-xs text-slate-500">
-                      <span className="font-mono">{ev.memberCode}</span> ·{' '}
-                      <span className={`font-semibold ${levelTextColor(ev.programLevel)}`}>
-                        {ev.programLevel}
+                      <span className="font-mono">{id.memberCode}</span> ·{' '}
+                      <span className={`font-semibold ${levelTextColor(id.programLevel)}`}>
+                        {id.programLevel}
                       </span>{' '}
                       · {formatDateID(ev.evaluatedDate)}
                     </p>
-                    <h3 className="text-base font-bold text-slate-900 mt-0.5">{ev.memberName}</h3>
+                    <h3 className="text-base font-bold text-slate-900 mt-0.5">{id.memberName}</h3>
                     <p className="text-xs text-slate-500">{ev.period} · {ev.coachName}</p>
                   </div>
                   <div className="text-right shrink-0">
@@ -202,7 +212,7 @@ export function EvaluationsView({
                     <button
                       type="button"
                       onClick={async () => {
-                        if (!confirm(`Hapus rapor ${ev.memberName}?`)) return;
+                        if (!confirm(`Hapus rapor ${id.memberName}?`)) return;
                         await deleteEvaluation(ev.id);
                         await onRefreshData();
                       }}

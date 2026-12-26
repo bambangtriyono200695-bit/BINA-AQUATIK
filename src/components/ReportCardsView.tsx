@@ -1,10 +1,12 @@
 import React, { useMemo, useState } from 'react';
 import { Award, Pencil, Plus, Printer, Star, Trash2 } from 'lucide-react';
 import {
+  buildMemberMap,
   formatDateID,
   getPbDiffInfo,
   getQuarterRange,
   REPORT_RATING_FIELDS,
+  resolveMemberIdentity,
   type Attendance,
   type Member,
   type ReportCard,
@@ -79,6 +81,7 @@ export function ReportCardsView({
   const [evaluatedDate, setEvaluatedDate] = useState(now.toISOString().slice(0, 10));
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
   const selectedMember = useMemo(
     () => members.find((m) => m.id === memberId) || members[0] || null,
@@ -210,7 +213,19 @@ export function ReportCardsView({
             </button>
           </div>
           <div className="print-area">
-            <ReportCardSheet report={previewReport} />
+            <ReportCardSheet
+              report={{
+                ...previewReport,
+                ...(() => {
+                  const id = resolveMemberIdentity(memberMap, previewReport);
+                  return {
+                    memberCode: id.memberCode,
+                    memberName: id.memberName,
+                    programLevel: id.programLevel,
+                  };
+                })(),
+              }}
+            />
           </div>
         </div>
       ) : reportCards.length === 0 ? (
@@ -228,6 +243,7 @@ export function ReportCardsView({
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {reportCards.map((rc) => {
+            const id = resolveMemberIdentity(memberMap, rc);
             const pct =
               rc.attendanceTotal > 0
                 ? Math.round((rc.attendancePresent / rc.attendanceTotal) * 100)
@@ -240,12 +256,12 @@ export function ReportCardsView({
                 <div className="flex items-start justify-between gap-3">
                   <div>
                     <p className="text-xs text-slate-500">
-                      <span className="font-mono">{rc.memberCode}</span> ·{' '}
-                      <span className={`font-semibold ${levelTextColor(rc.programLevel)}`}>
-                        {rc.programLevel}
+                      <span className="font-mono">{id.memberCode}</span> ·{' '}
+                      <span className={`font-semibold ${levelTextColor(id.programLevel)}`}>
+                        {id.programLevel}
                       </span>
                     </p>
-                    <h3 className="text-base font-bold text-slate-900 mt-0.5">{rc.memberName}</h3>
+                    <h3 className="text-base font-bold text-slate-900 mt-0.5">{id.memberName}</h3>
                     <p className="text-xs text-sky-700 font-medium">
                       Periode {rc.period} · Hadir {rc.attendancePresent}/{rc.attendanceTotal} ({pct}%)
                     </p>
@@ -289,7 +305,7 @@ export function ReportCardsView({
                       <button
                         type="button"
                         onClick={async () => {
-                          if (!confirm(`Hapus rapot ${rc.memberName} (${rc.period})?`)) return;
+                          if (!confirm(`Hapus rapot ${id.memberName} (${rc.period})?`)) return;
                           await deleteReportCard(rc.id);
                           await onRefreshData();
                         }}

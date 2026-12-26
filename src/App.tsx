@@ -842,6 +842,7 @@ function ClubApp() {
                   honors={coachHonors}
                   coachAccounts={coachAccounts}
                   attendance={attendance}
+                  members={members}
                   onGoToCoachAccounts={() => switchView('coachAccounts')}
                   onRefreshData={loadAllData}
                 />

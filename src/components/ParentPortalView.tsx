@@ -26,6 +26,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  buildMemberMap,
   CLUB_IMAGES,
   formatDateID,
   formatMsToSwimTime,
@@ -36,6 +37,7 @@ import {
   isSafeImageSrc,
   PRESTASI_IMAGES,
   PROGRAM_LEVELS,
+  resolveMemberIdentity,
   type Announcement,
   type Attendance,
   type ClubMeta,
@@ -154,6 +156,8 @@ export function ParentPortalView({
       );
     });
   }, [members, searchQuery, levelFilter]);
+
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
   const activeMember = useMemo(() => {
     const found = members.find((m) => m.id === selectedMemberId);
@@ -1029,9 +1033,20 @@ export function ParentPortalView({
                             Belum ada Rapot Perkembangan 3 Bulan dari pelatih untuk perenang ini.
                           </p>
                         ) : (
-                          memberReportCards.map((rc) => (
-                            <ReportCardSheet key={rc.id} report={rc} />
-                          ))
+                          memberReportCards.map((rc) => {
+                            const id = resolveMemberIdentity(memberMap, rc);
+                            return (
+                              <ReportCardSheet
+                                key={rc.id}
+                                report={{
+                                  ...rc,
+                                  memberCode: id.memberCode,
+                                  memberName: id.memberName,
+                                  programLevel: id.programLevel,
+                                }}
+                              />
+                            );
+                          })
                         )}
                       </div>
                     )}
@@ -1608,7 +1623,7 @@ export function ParentPortalView({
         title="Kirim Bukti Pembayaran"
         subtitle={
           payInvoice
-            ? `${payInvoice.memberName} · ${formatRupiah(payInvoice.amount)} · silakan dibayar paling lambat ${formatDateID(getGraceEndDate(payInvoice.dueDate))}`
+            ? `${resolveMemberIdentity(memberMap, payInvoice).memberName} · ${formatRupiah(payInvoice.amount)} · silakan dibayar paling lambat ${formatDateID(getGraceEndDate(payInvoice.dueDate))}`
             : ''
         }
       >

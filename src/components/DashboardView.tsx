@@ -19,9 +19,11 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  buildMemberMap,
   formatDateID,
   formatRupiah,
   PROGRAM_LEVELS,
+  resolveMemberIdentity,
   type Announcement,
   type Attendance,
   type ClubMeta,
@@ -78,6 +80,7 @@ export function DashboardView({
     () => members.filter((m) => m.status === 'Aktif'),
     [members]
   );
+  const memberMap = useMemo(() => buildMemberMap(members), [members]);
 
   const levelChartData = useMemo(
     () =>
@@ -370,10 +373,12 @@ export function DashboardView({
             <p className="text-xs text-slate-500">Belum ada tagihan tercatat.</p>
           ) : (
             <div className="divide-y divide-slate-100">
-              {invoices.slice(0, 4).map((inv) => (
+              {invoices.slice(0, 4).map((inv) => {
+                const id = resolveMemberIdentity(memberMap, inv);
+                return (
                 <div key={inv.id} className="py-2.5 flex items-center justify-between gap-4">
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 truncate">{inv.memberName}</p>
+                    <p className="text-sm font-semibold text-slate-900 truncate">{id.memberName}</p>
                     <p className="text-xs text-slate-500 truncate">{inv.title} · Batas {formatDateID(inv.dueDate)}</p>
                   </div>
                   <div className="text-right shrink-0">
@@ -385,7 +390,8 @@ export function DashboardView({
                     </p>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
           {announcements[0] && (
@@ -418,7 +424,7 @@ export function DashboardView({
           <button
             type="button"
             disabled={invoices.length === 0}
-            onClick={() => exportInvoicesCsv(invoices)}
+            onClick={() => exportInvoicesCsv(invoices, memberMap)}
             className={secondaryBtnClass}
           >
             <Download className="w-4 h-4" />
@@ -427,7 +433,7 @@ export function DashboardView({
           <button
             type="button"
             disabled={attendance.length === 0}
-            onClick={() => exportAttendanceCsv(attendance)}
+            onClick={() => exportAttendanceCsv(attendance, memberMap)}
             className={secondaryBtnClass}
           >
             <Download className="w-4 h-4" />
