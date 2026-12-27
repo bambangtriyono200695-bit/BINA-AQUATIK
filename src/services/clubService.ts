@@ -33,6 +33,7 @@ import {
   isPackageLevel,
   isSafeImageSrc,
   makeAttendanceDocId,
+  makeAttendanceUniqueKey,
   makeHonorDocId,
   sanitizeMemberCode,
   SPP_LEAD_DAYS,
@@ -849,9 +850,63 @@ export async function deletePbRecord(id: string): Promise<void> {
   }
 }
 
+function pickCanonicalAttendanceDoc(
+  docs: { id: string; data: Omit<Attendance, 'id'> }[]
+): { id: string; data: Omit<Attendance, 'id'> } {
+  return [...docs].sort((a, b) => {
+    // 1. Prefer 'Hadir' so valid attendance is never replaced by 'Alfa'
+    const aHadir = a.data.status === 'Hadir' ? 1 : 0;
+    const bHadir = b.data.status === 'Hadir' ? 1 : 0;
+    if (aHadir !== bHadir) return bHadir - aHadir;
+
+    // 2. Prefer non-empty coachEmail so coach honor linkage stays intact
+    const aHasCoach = (a.data.coachEmail || '').trim() ? 1 : 0;
+    const bHasCoach = (b.data.coachEmail || '').trim() ? 1 : 0;
+    if (aHasCoach !== bHasCoach) return bHasCoach - aHasCoach;
+
+    // 3. Prefer deterministic doc IDs (new class-qualified or legacy date+slot)
+    const canonicalNew = makeAttendanceDocId(
+      a.data.memberId,
+      a.data.sessionDate,
+      a.data.sessionSlot || 'Sore',
+      a.data.programLevel
+    );
+    const canonicalLegacy = makeAttendanceDocId(
+      a.data.memberId,
+      a.data.sessionDate,
+      a.data.sessionSlot || 'Sore'
+    );
+    const aCanon = a.id === canonicalNew ? 2 : a.id === canonicalLegacy ? 1 : 0;
+    const bCanonNew = makeAttendanceDocId(
+      b.data.memberId,
+      b.data.sessionDate,
+      b.data.sessionSlot || 'Sore',
+      b.data.programLevel
+    );
+    const bCanonLegacy = makeAttendanceDocId(
+      b.data.memberId,
+      b.data.sessionDate,
+      b.data.sessionSlot || 'Sore'
+    );
+    const bCanon = b.id === bCanonNew ? 2 : b.id === bCanonLegacy ? 1 : 0;
+    if (aCanon !== bCanon) return bCanon - aCanon;
+
+    // 4. Prefer richer notes / higher sessionNumber
+    const aNotes = (a.data.notes || '').trim() ? 1 : 0;
+    const bNotes = (b.data.notes || '').trim() ? 1 : 0;
+    if (aNotes !== bNotes) return bNotes - aNotes;
+    const aNum = Number(a.data.sessionNumber) || 0;
+    const bNum = Number(b.data.sessionNumber) || 0;
+    if (aNum !== bNum) return bNum - aNum;
+
+    // 5. Deterministic tie-break by document ID
+    return a.id.localeCompare(b.id);
+  })[0];
+}
+
 export async function logAttendanceWithQuotaUpdate(
   input: Omit<Attendance, 'id' | 'visibility' | 'createdAt'>,
-  options?: { existingDocId?: string }
+  options?: { existingDocId?: string; isAdmin?: boolean }
 ): Promise<{
   id: string;
   existed: boolean;
@@ -862,7 +917,33 @@ export async function logAttendanceWithQuotaUpdate(
 }> {
   const cleanDate = clampStr(input.sessionDate, 20);
   const slot: SessionSlot = input.sessionSlot || 'Sore';
-  const id = options?.existingDocId || makeAttendanceDocId(input.memberId, cleanDate, slot);
+  const targetLevel: ProgramLevel = input.programLevel;
+  const uniqueKey = makeAttendanceUniqueKey(cleanDate, slot, targetLevel, input.memberId);
+
+  // Upsert lookup: check real Firestore docs on this date for the same unique key
+  // (tanggal + sesi + kelas + athleteId) so we always update an existing record instead of duplicating.
+  let matchedDocId = options?.existingDocId;
+  if (!matchedDocId) {
+    try {
+      const sameDayDocs = await fetchAllAttendanceDocsForDate(cleanDate, Boolean(options?.isAdmin));
+      const matches = sameDayDocs.filter(
+        (d) =>
+          makeAttendanceUniqueKey(
+            d.data.sessionDate,
+            d.data.sessionSlot || 'Sore',
+            d.data.programLevel,
+            d.data.memberId
+          ) === uniqueKey
+      );
+      if (matches.length > 0) {
+        matchedDocId = pickCanonicalAttendanceDoc(matches).id;
+      }
+    } catch {
+      // Non-fatal fallback to deterministic ID
+    }
+  }
+
+  const id = matchedDocId || makeAttendanceDocId(input.memberId, cleanDate, slot, targetLevel);
   const cleanCoachId = clampStr(input.coachId || '', 128);
   const cleanCoachEmail = clampStr((input.coachEmail || '').toLowerCase(), 160);
   const cleanCoachName = clampStr(input.coachName || 'Pelatih', 80);
@@ -2463,6 +2544,7 @@ export async function syncCoachHonorsForDate(options: {
     levels: Set<ProgramLevel>;
     scheme: HonorScheme;
     primaryLevel: ProgramLevel;
+    presentMemberKeys: Set<string>;
     presentCount: number;
   }
 
@@ -2481,10 +2563,14 @@ export async function syncCoachHonorsForDate(options: {
       levels: new Set<ProgramLevel>(),
       scheme,
       primaryLevel: row.programLevel,
+      presentMemberKeys: new Set<string>(),
       presentCount: 0,
     };
     if (row.status === 'Hadir') {
-      bucket.presentCount += 1;
+      // Deduplicate by athleteId per (tanggal + sesi + kelas + coach) before multiplying rate
+      const athleteKey = (row.memberId || row.memberCode || row.memberName || row.id).trim();
+      bucket.presentMemberKeys.add(athleteKey);
+      bucket.presentCount = bucket.presentMemberKeys.size;
       bucket.levels.add(row.programLevel);
     }
     if (
@@ -2675,21 +2761,37 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
 }> {
   const cleanDate = clampStr(input.sessionDate, 20);
   const slot: SessionSlot = input.sessionSlot || 'Sore';
-  const presentCount = input.entries.filter((e) => e.status === 'Hadir').length;
+  const targetLevel: ProgramLevel = input.programLevel;
+
+  // Prevent duplicate athleteId inside the same session save (unique key: tanggal + sesi + kelas + athleteId)
+  const dedupedEntryMap = new Map<string, (typeof input.entries)[number]>();
+  for (const entry of input.entries) {
+    if (!entry.member?.id) continue;
+    const key = makeAttendanceUniqueKey(cleanDate, slot, targetLevel, entry.member.id);
+    dedupedEntryMap.set(key, entry);
+  }
+  const uniqueEntries = Array.from(dedupedEntryMap.values());
+
+  const presentCount = uniqueEntries.filter((e) => e.status === 'Hadir').length;
   let newlyDeductedCount = 0;
   let refundedCount = 0;
 
-  // Read existing Firestore docs for this date so legacy/random-ID records are matched accurately
-  // and never duplicated or mis-refunded when local state is stale.
-  const existingByMemberSlot = new Map<string, string>();
+  // Read existing Firestore docs for this date and group by unique key (tanggal + sesi + kelas + athleteId)
+  // so legacy/random-ID docs are updated in place instead of creating duplicates.
+  const existingGroupsByKey = new Map<string, { id: string; data: Omit<Attendance, 'id'> }[]>();
   try {
     const existingDocs = await fetchAllAttendanceDocsForDate(cleanDate, input.isAdmin);
     for (const row of existingDocs) {
-      const rowSlot: SessionSlot = row.data.sessionSlot || 'Sore';
-      const key = `${row.data.memberId}__${rowSlot}`;
-      if (!existingByMemberSlot.has(key)) {
-        existingByMemberSlot.set(key, row.id);
-      }
+      if (!row.data.memberId) continue;
+      const key = makeAttendanceUniqueKey(
+        row.data.sessionDate,
+        row.data.sessionSlot || 'Sore',
+        row.data.programLevel,
+        row.data.memberId
+      );
+      const list = existingGroupsByKey.get(key) || [];
+      list.push(row);
+      existingGroupsByKey.set(key, list);
     }
   } catch {
     // Non-fatal fallback to deterministic IDs
@@ -2698,8 +2800,8 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
   // Chunk into small transactions of 5 members so Firestore security rules never exceed
   // per-batch exists()/get() document lookup limits while keeping quota updates atomic.
   const CHUNK_SIZE = 5;
-  for (let i = 0; i < input.entries.length; i += CHUNK_SIZE) {
-    const chunk = input.entries.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < uniqueEntries.length; i += CHUNK_SIZE) {
+    const chunk = uniqueEntries.slice(i, i + CHUNK_SIZE);
 
     try {
       const chunkDelta = await runTransaction(db, async (tx) => {
@@ -2709,10 +2811,15 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
         // Phase 1: Read all attendance + member docs before any writes
         const snaps = await Promise.all(
           chunk.map(async (entry) => {
+            const key = makeAttendanceUniqueKey(cleanDate, slot, targetLevel, entry.member.id);
+            const matchedGroup = existingGroupsByKey.get(key);
+            const canonicalId = matchedGroup?.length
+              ? pickCanonicalAttendanceDoc(matchedGroup).id
+              : undefined;
             const attId =
+              canonicalId ||
               entry.existingDocId ||
-              existingByMemberSlot.get(`${entry.member.id}__${slot}`) ||
-              makeAttendanceDocId(entry.member.id, cleanDate, slot);
+              makeAttendanceDocId(entry.member.id, cleanDate, slot, targetLevel);
             const attRef = doc(db, 'attendance', attId);
             const memberRef = doc(db, 'members', entry.member.id);
             const [attSnap, memberSnap] = await Promise.all([
@@ -2757,7 +2864,7 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
             memberCode: sanitizeMemberCode(memberData.memberCode || entry.member.memberCode),
             memberName: clampStr(memberData.fullName || entry.member.fullName, 100),
             // Preserve the session class type (e.g. Reguler) rather than overwriting with student level (e.g. Pemula)
-            programLevel: input.programLevel || existingData?.programLevel || memberData.programLevel,
+            programLevel: targetLevel || existingData?.programLevel || memberData.programLevel,
             sessionNumber: sessionNum,
             totalSessions: quota,
             sessionDate: cleanDate,
@@ -2809,7 +2916,7 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
     });
 
     return {
-      savedCount: input.entries.length,
+      savedCount: uniqueEntries.length,
       presentCount,
       newlyDeductedCount,
       refundedCount,
@@ -2818,7 +2925,7 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
     };
   } catch (error) {
     return {
-      savedCount: input.entries.length,
+      savedCount: uniqueEntries.length,
       presentCount,
       newlyDeductedCount,
       refundedCount,
@@ -2827,6 +2934,138 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
       honorError: formatFriendlyError(error, 'Honor otomatis belum tersinkron'),
     };
   }
+}
+
+/**
+ * Safely deduplicate existing attendance records in Firestore.
+ * - Unique key: tanggal + sesi + kelas + athleteId.
+ * - Non-duplicate records (group size === 1) are NEVER touched or deleted.
+ * - For each duplicate group, keeps exactly 1 canonical record, deletes extra copies,
+ *   refunds over-deducted sessionUsed if both keeper and duplicate were 'Hadir',
+ *   and recalculates coach_honors for affected dates only.
+ */
+export async function cleanupDuplicateAttendanceRecords(options: {
+  coachAccounts: CoachAccount[];
+  monthKey?: string;
+  sessionDate?: string;
+}): Promise<{
+  scannedCount: number;
+  duplicateGroups: number;
+  deletedCount: number;
+  adjustedMembers: number;
+  syncedHonors: number;
+  affectedDates: string[];
+}> {
+  let docs: { id: string; data: Omit<Attendance, 'id'> }[];
+  if (options.sessionDate) {
+    docs = await fetchAllAttendanceDocsForDate(options.sessionDate, true);
+  } else if (options.monthKey) {
+    docs = await fetchAllAttendanceDocsForMonth(options.monthKey, true);
+  } else {
+    docs = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+      cursor
+        ? query(collection(db, 'attendance'), startAfter(cursor), limit(500))
+        : query(collection(db, 'attendance'), limit(500))
+    );
+  }
+
+  const groups = new Map<string, { id: string; data: Omit<Attendance, 'id'> }[]>();
+  for (const row of docs) {
+    const memberId = (row.data.memberId || '').trim();
+    const sessionDate = (row.data.sessionDate || '').trim();
+    if (!memberId || !sessionDate) continue;
+    const key = makeAttendanceUniqueKey(
+      sessionDate,
+      row.data.sessionSlot || 'Sore',
+      row.data.programLevel,
+      memberId
+    );
+    const list = groups.get(key) || [];
+    list.push(row);
+    groups.set(key, list);
+  }
+
+  let duplicateGroups = 0;
+  let deletedCount = 0;
+  const adjustedMemberSet = new Set<string>();
+  const affectedDateSet = new Set<string>();
+
+  for (const group of groups.values()) {
+    if (group.length <= 1) continue;
+    duplicateGroups += 1;
+
+    const keeper = pickCanonicalAttendanceDoc(group);
+    const duplicates = group.filter((d) => d.id !== keeper.id);
+
+    for (const dup of duplicates) {
+      try {
+        const res = await runTransaction(db, async (tx) => {
+          const attRef = doc(db, 'attendance', dup.id);
+          const attSnap = await tx.get(attRef);
+          if (!attSnap.exists()) return { deleted: false, adjustedMember: false };
+
+          const dupData = attSnap.data() as Omit<Attendance, 'id'>;
+          let adjustedMember = false;
+
+          // Only refund 1 sessionUsed when BOTH the keeper and the deleted duplicate are 'Hadir'
+          if (
+            keeper.data.status === 'Hadir' &&
+            dupData.status === 'Hadir' &&
+            dupData.memberId
+          ) {
+            const memberRef = doc(db, 'members', dupData.memberId);
+            const memberSnap = await tx.get(memberRef);
+            if (memberSnap.exists()) {
+              const memberData = memberSnap.data() as Omit<Member, 'id'>;
+              if ((Number(memberData.sessionQuota) || 0) > 0) {
+                const currentUsed = Math.max(0, Number(memberData.sessionUsed) || 0);
+                if (currentUsed > 0) {
+                  tx.update(memberRef, {
+                    sessionUsed: currentUsed - 1,
+                    updatedAt: serverTimestamp(),
+                  });
+                  adjustedMember = true;
+                }
+              }
+            }
+          }
+
+          tx.delete(attRef);
+          return { deleted: true, adjustedMember };
+        });
+
+        if (res.deleted) {
+          deletedCount += 1;
+          affectedDateSet.add(dup.data.sessionDate);
+          if (res.adjustedMember && dup.data.memberId) {
+            adjustedMemberSet.add(dup.data.memberId);
+          }
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `attendance/${dup.id}`);
+      }
+    }
+  }
+
+  const affectedDates = Array.from(affectedDateSet).sort();
+  let syncedHonors = 0;
+  for (const d of affectedDates) {
+    const syncRes = await syncCoachHonorsForDate({
+      sessionDate: d,
+      coachAccounts: options.coachAccounts,
+      isAdmin: true,
+    });
+    syncedHonors += syncRes.synced;
+  }
+
+  return {
+    scannedCount: docs.length,
+    duplicateGroups,
+    deletedCount,
+    adjustedMembers: adjustedMemberSet.size,
+    syncedHonors,
+    affectedDates,
+  };
 }
 
 export async function markCoachHonorPaid(honorId: string): Promise<void> {

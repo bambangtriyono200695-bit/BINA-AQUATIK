@@ -706,14 +706,41 @@ export function makeHonorDocId(
   return `${prefix}_${cleanEmail}_${cleanDate}_${cleanSlot}_${cleanLevel}`.slice(0, 120);
 }
 
+export function normalizeAttendanceLevelKey(level?: string): string {
+  return (level || 'reguler')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '') || 'reguler';
+}
+
+export function makeAttendanceUniqueKey(
+  sessionDate: string,
+  sessionSlot: SessionSlot = 'Sore',
+  programLevel: string = 'Reguler',
+  memberId: string = ''
+): string {
+  const cleanDate = sessionDate.trim();
+  const cleanSlot = (sessionSlot || 'Sore').trim().toLowerCase();
+  const cleanLevel = normalizeAttendanceLevelKey(programLevel);
+  const cleanMember = memberId.trim();
+  return `${cleanDate}__${cleanSlot}__${cleanLevel}__${cleanMember}`;
+}
+
 export function makeAttendanceDocId(
   memberId: string,
   sessionDate: string,
-  sessionSlot: SessionSlot = 'Sore'
+  sessionSlot: SessionSlot = 'Sore',
+  programLevel?: ProgramLevel
 ): string {
+  const cleanMember = memberId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   const cleanDate = sessionDate.replace(/[^0-9]/g, '');
-  const cleanSlot = sessionSlot.toLowerCase();
-  return `att_${memberId}_${cleanDate}_${cleanSlot}`.slice(0, 120);
+  const cleanSlot = (sessionSlot || 'Sore').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (programLevel) {
+    const cleanLevel = normalizeAttendanceLevelKey(programLevel);
+    return `att_${cleanMember}_${cleanDate}_${cleanSlot}_${cleanLevel}`.slice(0, 120);
+  }
+  return `att_${cleanMember}_${cleanDate}_${cleanSlot}`.slice(0, 120);
 }
 
 export function formatMonthKeyID(monthKey: string): string {

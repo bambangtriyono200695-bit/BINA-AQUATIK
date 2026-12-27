@@ -24,6 +24,7 @@ import {
   formatMonthKeyID,
   formatRupiah,
   isSafeImageSrc,
+  makeAttendanceUniqueKey,
   makeHonorDocId,
   resolveMemberIdentity,
   type Attendance,
@@ -34,13 +35,14 @@ import {
   type SessionSlot,
 } from '../types/club';
 import {
+  cleanupDuplicateAttendanceRecords,
   deleteCoachHonor,
   markCoachHonorPaid,
   markCoachHonorsBatchPaid,
   syncCoachHonorsForMonth,
 } from '../services/clubService';
 import { exportCoachHonorsCsv } from '../utils/exportCsv';
-import { EmptyState, secondaryBtnClass } from './UI';
+import { EmptyState, Modal, primaryBtnClass, secondaryBtnClass } from './UI';
 
 interface CoachHonorViewProps {
   honors: CoachHonor[];
@@ -111,9 +113,35 @@ export function CoachHonorView({
   const [expandedCoachKey, setExpandedCoachKey] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const memberMap = useMemo(() => buildMemberMap(members), [members]);
+
+  // Count duplicate attendance groups in loaded data using unique key (tanggal+sesi+kelas+athleteId)
+  const localDuplicateStats = useMemo(() => {
+    const groups = new Map<string, number>();
+    for (const a of attendance) {
+      if (!a.memberId || !a.sessionDate) continue;
+      const key = makeAttendanceUniqueKey(
+        a.sessionDate,
+        a.sessionSlot || 'Sore',
+        a.programLevel,
+        a.memberId
+      );
+      groups.set(key, (groups.get(key) || 0) + 1);
+    }
+    let duplicateGroups = 0;
+    let extraRecords = 0;
+    for (const count of groups.values()) {
+      if (count > 1) {
+        duplicateGroups += 1;
+        extraRecords += count - 1;
+      }
+    }
+    return { duplicateGroups, extraRecords };
+  }, [attendance]);
 
   // Lookup latest coach display name from coachAccounts (using coachEmail as internal ID key)
   const coachNameByEmail = useMemo(() => {
@@ -135,11 +163,15 @@ export function CoachHonorView({
     return map;
   }, [coaches]);
 
-  // Pre-index attended participant names for every honor session using the EXACT same attendance source
+  // Pre-index UNIQUE attended participant names for every honor session using the EXACT same attendance source
   const sessionParticipantsMap = useMemo(() => {
     const byHonorKey = new Map<
       string,
-      { names: string[]; presentCount: number; nonPresentCount: number }
+      {
+        presentIds: Set<string>;
+        nonPresentIds: Set<string>;
+        nameById: Map<string, string>;
+      }
     >();
 
     for (const a of attendance) {
@@ -148,24 +180,37 @@ export function CoachHonorView({
       const slot: SessionSlot = a.sessionSlot || 'Sore';
       const honorId = makeHonorDocId(aEmail, a.sessionDate, a.programLevel, slot);
       const entry = byHonorKey.get(honorId) || {
-        names: [],
-        presentCount: 0,
-        nonPresentCount: 0,
+        presentIds: new Set<string>(),
+        nonPresentIds: new Set<string>(),
+        nameById: new Map<string, string>(),
       };
+      const athleteKey = (a.memberId || a.memberCode || a.memberName || a.id).trim();
       if (a.status === 'Hadir') {
         const resolved = resolveMemberIdentity(memberMap, a);
-        entry.names.push(resolved.memberName);
-        entry.presentCount += 1;
-      } else {
-        entry.nonPresentCount += 1;
+        entry.presentIds.add(athleteKey);
+        entry.nameById.set(athleteKey, resolved.memberName);
+        entry.nonPresentIds.delete(athleteKey);
+      } else if (!entry.presentIds.has(athleteKey)) {
+        entry.nonPresentIds.add(athleteKey);
       }
       byHonorKey.set(honorId, entry);
     }
 
-    for (const entry of byHonorKey.values()) {
-      entry.names.sort((x, y) => x.localeCompare(y, 'id-ID'));
+    const result = new Map<
+      string,
+      { names: string[]; presentCount: number; nonPresentCount: number }
+    >();
+    for (const [honorId, entry] of byHonorKey.entries()) {
+      const names = Array.from(entry.nameById.values()).sort((x, y) =>
+        x.localeCompare(y, 'id-ID')
+      );
+      result.set(honorId, {
+        names,
+        presentCount: entry.presentIds.size,
+        nonPresentCount: entry.nonPresentIds.size,
+      });
     }
-    return byHonorKey;
+    return result;
   }, [attendance, memberMap]);
 
   const monthHonors = useMemo(
@@ -265,6 +310,29 @@ export function CoachHonorView({
       setFeedback(err instanceof Error ? err.message : 'Gagal menyinkronkan honor.');
     } finally {
       setSyncing(false);
+    }
+  };
+
+  const handleCleanupDuplicates = async () => {
+    setCleaningDuplicates(true);
+    setFeedback(null);
+    try {
+      const res = await cleanupDuplicateAttendanceRecords({ coachAccounts });
+      setCleanupModalOpen(false);
+      if (res.deletedCount === 0) {
+        setFeedback(
+          `Pemeriksaan selesai (${res.scannedCount} catatan absensi). Tidak ditemukan data duplikat.`
+        );
+      } else {
+        setFeedback(
+          `Pembersihan duplikat selesai: ${res.deletedCount} record ganda dihapus dari ${res.duplicateGroups} sesi (menyisakan 1 record terbaik per atlet/tanggal/sesi/kelas), ${res.adjustedMembers} kuota disesuaikan, dan ${res.syncedHonors} sesi honor dihitung ulang. Data non-duplikat tetap aman.`
+        );
+      }
+      await onRefreshData();
+    } catch (err) {
+      setFeedback(err instanceof Error ? err.message : 'Gagal membersihkan data duplikat.');
+    } finally {
+      setCleaningDuplicates(false);
     }
   };
 
@@ -400,6 +468,21 @@ export function CoachHonorView({
         >
           <Download className="w-4 h-4" />
           Export Excel/CSV
+        </button>
+        <button
+          type="button"
+          disabled={syncing || cleaningDuplicates}
+          onClick={() => setCleanupModalOpen(true)}
+          className={
+            localDuplicateStats.extraRecords > 0
+              ? 'inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-xl shadow-sm cursor-pointer transition-colors'
+              : secondaryBtnClass
+          }
+        >
+          <Trash2 className="w-4 h-4" />
+          {localDuplicateStats.extraRecords > 0
+            ? `Bersihkan Duplikat (${localDuplicateStats.extraRecords})`
+            : 'Bersihkan Duplikat'}
         </button>
         <button type="button" onClick={onGoToCoachAccounts} className={secondaryBtnClass}>
           <Settings2 className="w-4 h-4" />
@@ -649,6 +732,43 @@ export function CoachHonorView({
           })}
         </div>
       )}
+
+      <Modal
+        open={cleanupModalOpen}
+        onClose={() => !cleaningDuplicates && setCleanupModalOpen(false)}
+        title="Bersihkan Absensi Duplikat"
+        subtitle="Hanya menghapus record ganda dengan tanggal, sesi, kelas, dan atlet yang sama."
+      >
+        <div className="space-y-4 text-sm text-slate-700">
+          <p>
+            Sistem akan memindai seluruh data absensi di database menggunakan kunci unik{' '}
+            <strong>tanggal + sesi + kelas + atlet</strong>. Jika ditemukan lebih dari 1 record
+            untuk kunci yang sama, sistem menyisakan <strong>1 record terbaik</strong> saja,
+            menyesuaikan kuota pertemuan yang terpotong ganda, lalu menghitung ulang honor pelatih.
+          </p>
+          <p className="text-xs text-slate-500">
+            Data absensi yang tidak duplikat tidak akan dihapus dan tarif honor tidak berubah.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={cleaningDuplicates}
+              onClick={() => setCleanupModalOpen(false)}
+              className={secondaryBtnClass}
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={cleaningDuplicates}
+              onClick={handleCleanupDuplicates}
+              className={primaryBtnClass}
+            >
+              {cleaningDuplicates ? 'Membersihkan...' : 'Ya, Bersihkan Duplikat'}
+            </button>
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

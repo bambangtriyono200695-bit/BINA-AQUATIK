@@ -23,6 +23,7 @@ import {
   getDefaultPackageQuota,
   getHonorSchemeForLevel,
   isPackageLevel,
+  makeAttendanceUniqueKey,
   PROGRAM_LEVELS,
   resolveMemberIdentity,
   SESSION_SLOTS,
@@ -35,6 +36,7 @@ import {
   type SessionSlot,
 } from '../types/club';
 import {
+  cleanupDuplicateAttendanceRecords,
   correctMemberSessionQuota,
   deleteAttendanceRecord,
   formatFriendlyError,
@@ -230,6 +232,10 @@ export function AttendanceView({
   const [corrBusy, setCorrBusy] = useState(false);
   const [corrError, setCorrError] = useState<string | null>(null);
 
+  // Cleanup duplicate attendance modal state (admin only)
+  const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
+  const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
+
   useEffect(() => {
     if (!allowedLevels.includes(batchLevel) && allowedLevels.length > 0) {
       setBatchLevel(allowedLevels[0]);
@@ -244,13 +250,60 @@ export function AttendanceView({
     [members, hasRestrictedLevels, allowedLevels]
   );
 
-  const batchMembers = useMemo(
-    () =>
-      scopedMembers.filter(
-        (m) => m.programLevel === batchLevel && m.status === 'Aktif'
-      ),
-    [scopedMembers, batchLevel]
-  );
+  const batchMembers = useMemo(() => {
+    const seen = new Set<string>();
+    const list: Member[] = [];
+    for (const m of scopedMembers) {
+      if (m.programLevel === batchLevel && m.status === 'Aktif' && !seen.has(m.id)) {
+        seen.add(m.id);
+        list.push(m);
+      }
+    }
+    return list;
+  }, [scopedMembers, batchLevel]);
+
+  const localDuplicateStats = useMemo(() => {
+    const groups = new Map<string, number>();
+    for (const a of attendance) {
+      if (!a.memberId || !a.sessionDate) continue;
+      const key = makeAttendanceUniqueKey(
+        a.sessionDate,
+        a.sessionSlot || 'Sore',
+        a.programLevel,
+        a.memberId
+      );
+      groups.set(key, (groups.get(key) || 0) + 1);
+    }
+    let duplicateGroups = 0;
+    let extraRecords = 0;
+    for (const count of groups.values()) {
+      if (count > 1) {
+        duplicateGroups += 1;
+        extraRecords += count - 1;
+      }
+    }
+    return { duplicateGroups, extraRecords };
+  }, [attendance]);
+
+  const findExistingForSession = (
+    memberId: string,
+    date: string,
+    slot: SessionSlot,
+    level: ProgramLevel
+  ): Attendance | undefined => {
+    const targetKey = makeAttendanceUniqueKey(date, slot, level, memberId);
+    const matches = attendance.filter(
+      (a) =>
+        makeAttendanceUniqueKey(
+          a.sessionDate,
+          a.sessionSlot || 'Sore',
+          a.programLevel,
+          a.memberId
+        ) === targetKey
+    );
+    if (matches.length === 0) return undefined;
+    return matches.find((a) => a.status === 'Hadir') || matches[0];
+  };
 
   const visibleBatchMembers = useMemo(() => {
     const q = memberSearch.trim().toLowerCase();
@@ -263,19 +316,14 @@ export function AttendanceView({
     );
   }, [batchMembers, memberSearch]);
 
-  // Pre-fill status, coach, and notes from existing attendance on the selected date & slot
+  // Pre-fill status, coach, and notes from existing attendance on the selected date, slot & class
   useEffect(() => {
     const nextStatus: Record<string, AttendanceStatus> = {};
     const nextCoach: Record<string, string> = {};
     const nextNotes: Record<string, string> = {};
 
     for (const m of batchMembers) {
-      const existing = attendance.find(
-        (a) =>
-          a.memberId === m.id &&
-          a.sessionDate === batchDate &&
-          (a.sessionSlot || 'Sore') === batchSlot
-      );
+      const existing = findExistingForSession(m.id, batchDate, batchSlot, batchLevel);
       nextStatus[m.id] = existing ? existing.status : 'Alfa';
       if (existing) {
         const existingEmail = (existing.coachEmail || '').trim().toLowerCase();
@@ -360,18 +408,13 @@ export function AttendanceView({
       : undefined;
 
   const handleSaveBatch = async () => {
-    if (batchMembers.length === 0) return;
+    if (batchBusy || batchMembers.length === 0) return;
     setBatchBusy(true);
     setFeedback(null);
     try {
       const entries = batchMembers.map((m) => {
         const chosen = resolveCoachOption(coachValMap[m.id] || defaultCoachOption.value);
-        const existing = attendance.find(
-          (a) =>
-            a.memberId === m.id &&
-            a.sessionDate === batchDate &&
-            (a.sessionSlot || 'Sore') === batchSlot
-        );
+        const existing = findExistingForSession(m.id, batchDate, batchSlot, batchLevel);
         return {
           member: m,
           status: statusMap[m.id] || 'Alfa',
@@ -466,17 +509,18 @@ export function AttendanceView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedMember) return;
+    if (busy || !selectedMember) return;
     setBusy(true);
     setModalError(null);
     setFeedback(null);
     try {
       const chosen = resolveCoachOption(singleCoachVal);
-      const existingSameSession = attendance.find(
-        (a) =>
-          a.memberId === selectedMember.id &&
-          a.sessionDate === sessionDate &&
-          (a.sessionSlot || 'Sore') === sessionSlot
+      const targetLevel = entryClassLevel || selectedMember.programLevel;
+      const existingSameSession = findExistingForSession(
+        selectedMember.id,
+        sessionDate,
+        sessionSlot,
+        targetLevel
       );
       const projectedSessionNum =
         selectedMember.sessionQuota > 0
@@ -488,7 +532,7 @@ export function AttendanceView({
           memberId: selectedMember.id,
           memberCode: selectedMember.memberCode,
           memberName: selectedMember.fullName,
-          programLevel: entryClassLevel || selectedMember.programLevel,
+          programLevel: targetLevel,
           sessionNumber: projectedSessionNum,
           totalSessions: selectedMember.sessionQuota,
           sessionDate,
@@ -500,7 +544,7 @@ export function AttendanceView({
           coachEmail: chosen.email,
           notes,
         },
-        { existingDocId: existingSameSession?.id }
+        { existingDocId: existingSameSession?.id, isAdmin: !isCoachOnly }
       );
 
       let honorWarning = '';
@@ -740,6 +784,34 @@ export function AttendanceView({
     }
   };
 
+  const handleCleanupDuplicates = async () => {
+    setCleaningDuplicates(true);
+    setFeedback(null);
+    try {
+      const res = await cleanupDuplicateAttendanceRecords({ coachAccounts });
+      setCleanupModalOpen(false);
+      if (res.deletedCount === 0) {
+        setFeedback({
+          type: 'success',
+          text: `Pemeriksaan selesai (${res.scannedCount} catatan absensi). Tidak ditemukan data duplikat.`,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          text: `Pembersihan selesai: ${res.deletedCount} record duplikat dihapus dari ${res.duplicateGroups} sesi (tersisa 1 record per atlet/tanggal/sesi/kelas), ${res.adjustedMembers} kuota disesuaikan, dan ${res.syncedHonors} sesi honor dihitung ulang. Data non-duplikat tetap aman.`,
+        });
+      }
+      await onRefreshData();
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        text: formatFriendlyError(err, 'Gagal membersihkan data duplikat'),
+      });
+    } finally {
+      setCleaningDuplicates(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
@@ -757,15 +829,32 @@ export function AttendanceView({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {!isCoachOnly && (
-            <button
-              type="button"
-              onClick={() => exportAttendanceCsv(filteredLogs, memberById)}
-              disabled={filteredLogs.length === 0}
-              className={secondaryBtnClass}
-            >
-              <Download className="w-4 h-4" />
-              Export Excel/CSV
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={cleaningDuplicates}
+                onClick={() => setCleanupModalOpen(true)}
+                className={
+                  localDuplicateStats.extraRecords > 0
+                    ? 'inline-flex items-center gap-2 px-3.5 py-2 text-xs font-bold text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-300 rounded-lg cursor-pointer transition-colors'
+                    : secondaryBtnClass
+                }
+              >
+                <Trash2 className="w-4 h-4" />
+                {localDuplicateStats.extraRecords > 0
+                  ? `Bersihkan Duplikat (${localDuplicateStats.extraRecords})`
+                  : 'Bersihkan Duplikat'}
+              </button>
+              <button
+                type="button"
+                onClick={() => exportAttendanceCsv(filteredLogs, memberById)}
+                disabled={filteredLogs.length === 0}
+                className={secondaryBtnClass}
+              >
+                <Download className="w-4 h-4" />
+                Export Excel/CSV
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -1775,6 +1864,43 @@ export function AttendanceView({
             </div>
           </form>
         )}
+      </Modal>
+
+      <Modal
+        open={cleanupModalOpen}
+        onClose={() => !cleaningDuplicates && setCleanupModalOpen(false)}
+        title="Bersihkan Absensi Duplikat"
+        subtitle="Hanya menghapus record ganda dengan tanggal, sesi, kelas, dan atlet yang sama."
+      >
+        <div className="space-y-4 text-sm text-slate-700">
+          <p>
+            Sistem akan memindai seluruh data absensi di database menggunakan kunci unik{' '}
+            <strong>tanggal + sesi + kelas + atlet</strong>. Untuk setiap kunci yang memiliki lebih
+            dari 1 record, sistem hanya menyisakan <strong>1 record terbaik</strong>, menyesuaikan
+            kuota pertemuan yang terpotong ganda, lalu menghitung ulang honor pelatih.
+          </p>
+          <p className="text-xs text-slate-500">
+            Data absensi yang tidak duplikat tidak akan dihapus dan tarif honor tidak berubah.
+          </p>
+          <div className="flex justify-end gap-2 pt-2">
+            <button
+              type="button"
+              disabled={cleaningDuplicates}
+              onClick={() => setCleanupModalOpen(false)}
+              className={secondaryBtnClass}
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={cleaningDuplicates}
+              onClick={handleCleanupDuplicates}
+              className={primaryBtnClass}
+            >
+              {cleaningDuplicates ? 'Membersihkan...' : 'Ya, Bersihkan Duplikat'}
+            </button>
+          </div>
+        </div>
       </Modal>
 
       <WhatsAppReminderModal
