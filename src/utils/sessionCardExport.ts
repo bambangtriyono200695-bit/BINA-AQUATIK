@@ -7,6 +7,8 @@ import {
   type SessionSlot,
 } from '../types/club';
 
+export const MANUAL_CARD_MARKER = 'Catatan Manual Kartu';
+
 export interface SessionCardRow {
   number: number;
   attendance: Attendance | null;
@@ -14,7 +16,9 @@ export interface SessionCardRow {
   slotText: string;
   coachText: string;
   statusText: string;
+  rawStatus: Attendance['status'] | '';
   notesText: string;
+  isManual: boolean;
 }
 
 const SLOT_ORDER: Record<SessionSlot, number> = {
@@ -88,27 +92,35 @@ export function buildSessionCardData(
     return (SLOT_ORDER[a.sessionSlot || 'Sore'] ?? 2) - (SLOT_ORDER[b.sessionSlot || 'Sore'] ?? 2);
   });
 
-  const presentAll = allSorted.filter((a) => a.status === 'Hadir');
-  const otherStatusLogs = allSorted.filter((a) => a.status !== 'Hadir');
+  // Include all 'Hadir' entries and any admin manual card entries, sorted oldest-first
+  const eligibleForCard = allSorted.filter(
+    (a) => a.status === 'Hadir' || a.materialCovered === MANUAL_CARD_MARKER
+  );
+  const otherStatusLogs = allSorted.filter(
+    (a) => a.status !== 'Hadir' && a.materialCovered !== MANUAL_CARD_MARKER
+  );
 
-  // If historical records exceed the active quota, show the latest `totalQuota` present rows in order
-  const presentForCard =
-    totalQuota > 0 && presentAll.length > totalQuota
-      ? presentAll.slice(presentAll.length - totalQuota)
-      : presentAll;
+  // If historical records exceed the active quota, show the latest `totalQuota` eligible rows in order
+  const rowsForCard =
+    totalQuota > 0 && eligibleForCard.length > totalQuota
+      ? eligibleForCard.slice(eligibleForCard.length - totalQuota)
+      : eligibleForCard;
 
   const rowCount = Math.max(totalQuota, 1);
   const rows: SessionCardRow[] = [];
   for (let i = 0; i < rowCount; i++) {
-    const att = presentForCard[i] || null;
+    const att = rowsForCard[i] || null;
+    const statusLabel = att ? (att.status === 'Alfa' ? 'Alpa' : att.status) : '';
     rows.push({
       number: i + 1,
       attendance: att,
       dayDateText: att ? formatShortDayDateID(att.sessionDate) : '',
       slotText: att ? att.sessionSlot || 'Sore' : '',
       coachText: att ? formatCoachLabel(att.coachName || member.coachName) : '',
-      statusText: att ? 'Hadir' : '',
+      statusText: statusLabel,
+      rawStatus: att ? att.status : '',
       notesText: att ? (att.notes || '').trim() : '',
+      isManual: Boolean(att && att.materialCovered === MANUAL_CARD_MARKER),
     });
   }
 
@@ -362,7 +374,7 @@ export async function downloadSessionCardPng(params: {
         ctx.textAlign = 'left';
         ctx.fillText(truncateText(ctx, row.coachText, col.width - 20), cx + 12, midY);
       } else if (col.key === 'status') {
-        if (row.statusText === 'Hadir') {
+        if (row.rawStatus === 'Hadir') {
           // Green checkmark circle + Hadir
           const iconX = cx + 26;
           ctx.fillStyle = '#16A34A';
@@ -384,6 +396,16 @@ export async function downloadSessionCardPng(params: {
           ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif';
           ctx.textAlign = 'left';
           ctx.fillText('Hadir', iconX + 16, midY);
+        } else if (row.statusText) {
+          ctx.fillStyle =
+            row.rawStatus === 'Izin'
+              ? '#B45309'
+              : row.rawStatus === 'Sakit'
+                ? '#0369A1'
+                : '#BE123C';
+          ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText(row.statusText, cx + col.width / 2, midY);
         }
       } else if (col.key === 'notes') {
         ctx.fillStyle = '#475569';

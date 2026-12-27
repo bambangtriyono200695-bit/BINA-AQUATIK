@@ -807,8 +807,10 @@ export function MembersView({
       <SessionCardModal
         member={sessionCardMember}
         attendance={attendance}
+        coaches={coaches}
         memberContacts={memberContacts}
         isCoachOnly={readOnly}
+        onSaved={onRefreshData}
         onClose={() => setSessionCardMember(null)}
       />
 

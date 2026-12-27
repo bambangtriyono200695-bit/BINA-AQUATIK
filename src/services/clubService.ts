@@ -3183,3 +3183,86 @@ export async function syncMemberIdentityAcrossRecords(
 
   return { updatedCount, failedCollections };
 }
+
+/**
+ * Admin-only manual entry/edit for Kartu Catatan Pertemuan.
+ * - NEVER modifies members.sessionUsed or members.sessionQuota.
+ * - NEVER modifies coach_honors (new manual rows set coachEmail: '' so honor sync ignores them).
+ * - NEVER runs any sync or recalculation.
+ * - Marks notes as 'manual' if left empty when creating or editing a manual card row.
+ */
+export async function saveManualSessionCardEntry(input: {
+  member: Member;
+  existing?: Attendance | null;
+  rowNumber: number;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  coachName: string;
+  status: Attendance['status'];
+  notes: string;
+}): Promise<string> {
+  const cleanDate = clampStr(input.sessionDate, 20);
+  const slot: SessionSlot = input.sessionSlot || 'Sore';
+  const cleanCoachName = clampStr((input.coachName || '').trim() || input.member.coachName || 'Pelatih', 80);
+  const rawNotes = (input.notes || '').trim();
+  const isManualDoc = !input.existing || input.existing.materialCovered === 'Catatan Manual Kartu';
+  const finalNotes = clampStr(rawNotes || (isManualDoc ? 'manual' : ''), 250);
+
+  if (input.existing) {
+    const attRef = doc(db, 'attendance', input.existing.id);
+    try {
+      await updateDoc(attRef, {
+        sessionDate: cleanDate,
+        sessionSlot: slot,
+        coachName: cleanCoachName,
+        status: input.status,
+        notes: finalNotes,
+      });
+      return input.existing.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `attendance/${input.existing.id}`);
+    }
+  }
+
+  // Creating a manual card row: use deterministic unique key doc ID to avoid duplicates,
+  // or update if a doc already exists for that exact (tanggal + sesi + kelas + memberId).
+  const targetLevel = input.member.programLevel;
+  const attId = makeAttendanceDocId(input.member.id, cleanDate, slot, targetLevel);
+  const attRef = doc(db, 'attendance', attId);
+  try {
+    const existingSnap = await getDoc(attRef);
+    if (existingSnap.exists()) {
+      await updateDoc(attRef, {
+        sessionDate: cleanDate,
+        sessionSlot: slot,
+        coachName: cleanCoachName,
+        status: input.status,
+        notes: finalNotes,
+      });
+      return attId;
+    }
+
+    await setDoc(attRef, {
+      memberId: input.member.id,
+      memberCode: sanitizeMemberCode(input.member.memberCode),
+      memberName: clampStr(input.member.fullName, 100),
+      programLevel: targetLevel,
+      sessionNumber: Math.max(0, Math.min(1000, Math.round(input.rowNumber || 0))),
+      totalSessions: Math.max(0, Math.min(1000, Number(input.member.sessionQuota) || 0)),
+      sessionDate: cleanDate,
+      sessionSlot: slot,
+      status: input.status,
+      materialCovered: 'Catatan Manual Kartu',
+      coachId: '',
+      coachName: cleanCoachName,
+      coachEmail: '',
+      notes: finalNotes,
+      visibility: 'public' as const,
+      createdAt: serverTimestamp(),
+    });
+    return attId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `attendance/${attId}`);
+  }
+}
+

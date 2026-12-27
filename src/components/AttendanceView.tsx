@@ -1931,8 +1931,10 @@ export function AttendanceView({
       <SessionCardModal
         member={sessionCardMember}
         attendance={attendance}
+        coaches={coaches}
         memberContacts={memberContacts}
         isCoachOnly={isCoachOnly}
+        onSaved={onRefreshData}
         onClose={() => setSessionCardMember(null)}
       />
 

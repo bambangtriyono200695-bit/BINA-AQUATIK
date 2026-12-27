@@ -4,30 +4,52 @@ import {
   Check,
   Download,
   MessageCircle,
+  Pencil,
+  Save,
+  X,
 } from 'lucide-react';
-import type { Attendance, Member, MemberPrivateContact } from '../types/club';
-import { fetchMemberPrivateContact } from '../services/clubService';
+import {
+  ATTENDANCE_STATUSES,
+  getDayNameID,
+  SESSION_SLOTS,
+  type Attendance,
+  type AttendanceStatus,
+  type Coach,
+  type Member,
+  type MemberPrivateContact,
+  type SessionSlot,
+} from '../types/club';
+import {
+  fetchMemberPrivateContact,
+  formatFriendlyError,
+  saveManualSessionCardEntry,
+} from '../services/clubService';
 import {
   buildSessionCardData,
   buildSessionCardWaPayload,
   downloadSessionCardPng,
   formatShortDayDateID,
+  type SessionCardRow,
 } from '../utils/sessionCardExport';
-import { FieldLabel, inputClass, Modal, secondaryBtnClass } from './UI';
+import { FieldLabel, inputClass, Modal, primaryBtnClass, secondaryBtnClass } from './UI';
 
 interface SessionCardModalProps {
   member: Member | null;
   attendance: Attendance[];
+  coaches?: Coach[];
   memberContacts?: Record<string, MemberPrivateContact>;
   isCoachOnly?: boolean;
+  onSaved?: () => Promise<void>;
   onClose: () => void;
 }
 
 export function SessionCardModal({
   member,
   attendance,
+  coaches = [],
   memberContacts = {},
   isCoachOnly = false,
+  onSaved,
   onClose,
 }: SessionCardModalProps) {
   const [phone, setPhone] = useState('');
@@ -35,6 +57,17 @@ export function SessionCardModal({
   const [downloading, setDownloading] = useState(false);
   const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
+
+  // Admin-only inline row edit state
+  const [editingRow, setEditingRow] = useState<SessionCardRow | null>(null);
+  const [editDate, setEditDate] = useState('');
+  const [editSlot, setEditSlot] = useState<SessionSlot>('Sore');
+  const [editCoachName, setEditCoachName] = useState('');
+  const [editStatus, setEditStatus] = useState<AttendanceStatus>('Hadir');
+  const [editNotes, setEditNotes] = useState('');
+  const [savingRow, setSavingRow] = useState(false);
+  const [editMsg, setEditMsg] = useState<string | null>(null);
+  const [editErr, setEditErr] = useState<string | null>(null);
 
   const cardData = useMemo(
     () => (member ? buildSessionCardData(member, attendance) : null),
@@ -45,6 +78,9 @@ export function SessionCardModal({
     let cancelled = false;
     setDownloadMsg(null);
     setDownloadErr(null);
+    setEditingRow(null);
+    setEditMsg(null);
+    setEditErr(null);
     if (!member) {
       setPhone('');
       return;
@@ -79,6 +115,53 @@ export function SessionCardModal({
   const { rows, totalQuota, usedCount, remaining, isExhausted, otherStatusLogs } = cardData;
   const waPayload = buildSessionCardWaPayload(phone, member, rows, totalQuota);
 
+  const openEditRow = (row: SessionCardRow) => {
+    if (isCoachOnly) return;
+    setEditingRow(row);
+    setEditDate(row.attendance?.sessionDate || new Date().toISOString().slice(0, 10));
+    setEditSlot((row.attendance?.sessionSlot as SessionSlot) || 'Sore');
+    setEditCoachName(row.attendance?.coachName || member.coachName || coaches[0]?.name || '');
+    setEditStatus(row.attendance?.status || 'Hadir');
+    setEditNotes(row.attendance?.notes || '');
+    setEditMsg(null);
+    setEditErr(null);
+  };
+
+  const handleSaveRow = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isCoachOnly || !editingRow) return;
+    if (!editDate) {
+      setEditErr('Pilih hari dan tanggal latihan.');
+      return;
+    }
+    setSavingRow(true);
+    setEditMsg(null);
+    setEditErr(null);
+    try {
+      await saveManualSessionCardEntry({
+        member,
+        existing: editingRow.attendance,
+        rowNumber: editingRow.number,
+        sessionDate: editDate,
+        sessionSlot: editSlot,
+        coachName: editCoachName,
+        status: editStatus,
+        notes: editNotes,
+      });
+      setEditingRow(null);
+      setEditMsg(
+        'Catatan pertemuan disimpan tanpa mengubah kuota siswa atau honor pelatih. Baris otomatis diurutkan dari tanggal paling lama.'
+      );
+      if (onSaved) {
+        await onSaved();
+      }
+    } catch (err) {
+      setEditErr(formatFriendlyError(err, 'Gagal menyimpan catatan pertemuan'));
+    } finally {
+      setSavingRow(false);
+    }
+  };
+
   const handleDownloadPng = async () => {
     setDownloading(true);
     setDownloadMsg(null);
@@ -106,7 +189,7 @@ export function SessionCardModal({
       onClose={onClose}
       title="Kartu Catatan Pertemuan"
       subtitle={`${member.fullName} · Paket ${member.programLevel} (${totalQuota}x pertemuan)`}
-      maxWidth="max-w-3xl"
+      maxWidth="max-w-4xl"
     >
       <div className="space-y-4">
         {/* Session Card Box matching reference layout */}
@@ -132,54 +215,93 @@ export function SessionCardModal({
             </div>
           </div>
 
-          {/* Meeting Table (rows count strictly equals package quota) */}
+          {/* Meeting Table (rows count strictly equals package quota, sorted oldest first) */}
           <div className="overflow-x-auto rounded-xl border border-slate-300">
-            <table className="w-full min-w-[600px] text-xs sm:text-sm border-collapse">
+            <table className="w-full min-w-[640px] text-xs sm:text-sm border-collapse">
               <thead>
                 <tr className="bg-[#0B2A59] text-white">
-                  <th className="py-2.5 px-2.5 text-center font-bold w-12">No.</th>
+                  <th className="py-2.5 px-2.5 text-center font-bold w-11">No.</th>
                   <th className="py-2.5 px-3 text-left font-bold whitespace-nowrap">Hari / Tanggal</th>
                   <th className="py-2.5 px-2.5 text-center font-bold whitespace-nowrap">Waktu</th>
                   <th className="py-2.5 px-3 text-left font-bold whitespace-nowrap">Coach</th>
                   <th className="py-2.5 px-3 text-center font-bold whitespace-nowrap">Status</th>
                   <th className="py-2.5 px-3 text-left font-bold">Keterangan</th>
+                  {!isCoachOnly && (
+                    <th className="py-2.5 px-2 text-center font-bold w-14">Edit</th>
+                  )}
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row, idx) => (
-                  <tr
-                    key={row.number}
-                    className={`${
-                      idx % 2 === 0 ? 'bg-white' : 'bg-[#F2F7FC]'
-                    } border-t border-slate-200`}
-                  >
-                    <td className="py-2.5 px-2.5 text-center font-bold text-slate-900 tabular-nums border-r border-slate-100">
-                      {row.number}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
-                      {row.dayDateText}
-                    </td>
-                    <td className="py-2.5 px-2.5 text-center text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
-                      {row.slotText}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
-                      {row.coachText}
-                    </td>
-                    <td className="py-2.5 px-3 text-center whitespace-nowrap border-r border-slate-100">
-                      {row.statusText === 'Hadir' && (
-                        <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
-                          <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white shrink-0">
-                            <Check className="w-3 h-3 stroke-[3]" />
+                {rows.map((row, idx) => {
+                  const isEditingThis = editingRow?.number === row.number;
+                  return (
+                    <tr
+                      key={row.number}
+                      className={`${
+                        isEditingThis
+                          ? 'bg-sky-50'
+                          : idx % 2 === 0
+                            ? 'bg-white'
+                            : 'bg-[#F2F7FC]'
+                      } border-t border-slate-200`}
+                    >
+                      <td className="py-2.5 px-2.5 text-center font-bold text-slate-900 tabular-nums border-r border-slate-100">
+                        {row.number}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
+                        {row.dayDateText}
+                      </td>
+                      <td className="py-2.5 px-2.5 text-center text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
+                        {row.slotText}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
+                        {row.coachText}
+                      </td>
+                      <td className="py-2.5 px-3 text-center whitespace-nowrap border-r border-slate-100">
+                        {row.rawStatus === 'Hadir' ? (
+                          <span className="inline-flex items-center gap-1.5 font-bold text-emerald-700">
+                            <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-emerald-600 text-white shrink-0">
+                              <Check className="w-3 h-3 stroke-[3]" />
+                            </span>
+                            Hadir
                           </span>
-                          Hadir
-                        </span>
+                        ) : row.statusText ? (
+                          <span
+                            className={`font-bold ${
+                              row.rawStatus === 'Izin'
+                                ? 'text-amber-700'
+                                : row.rawStatus === 'Sakit'
+                                  ? 'text-sky-700'
+                                  : 'text-rose-700'
+                            }`}
+                          >
+                            {row.statusText}
+                          </span>
+                        ) : null}
+                      </td>
+                      <td className="py-2.5 px-3 text-slate-600 text-xs border-r border-slate-100">
+                        {row.notesText}
+                      </td>
+                      {!isCoachOnly && (
+                        <td className="py-2 px-2 text-center">
+                          <button
+                            type="button"
+                            onClick={() => openEditRow(row)}
+                            title={
+                              row.attendance
+                                ? `Edit catatan pertemuan ${row.number}`
+                                : `Isi manual baris pertemuan ${row.number}`
+                            }
+                            aria-label={`Edit catatan baris ${row.number}`}
+                            className="inline-flex items-center justify-center p-1.5 rounded-md text-slate-500 hover:text-sky-700 hover:bg-sky-100 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
                       )}
-                    </td>
-                    <td className="py-2.5 px-3 text-slate-600 text-xs">
-                      {row.notesText}
-                    </td>
-                  </tr>
-                ))}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -211,6 +333,144 @@ export function SessionCardModal({
             </p>
           )}
         </div>
+
+        {/* Admin-only Edit Catatan Form */}
+        {!isCoachOnly && editingRow && (
+          <form
+            onSubmit={handleSaveRow}
+            className="bg-sky-50/70 border border-sky-200 rounded-xl p-4 space-y-3"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-bold text-[#0B2A59]">
+                  {editingRow.attendance
+                    ? `Edit Catatan Pertemuan #${editingRow.number}`
+                    : `Isi Manual Pertemuan #${editingRow.number}`}
+                </h4>
+                <p className="text-[11px] text-slate-600 mt-0.5">
+                  Hanya untuk melengkapi kartu. Tidak memotong kuota siswa, tidak menambah honor pelatih, dan tidak menjalankan sinkronisasi.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRow(null)}
+                aria-label="Tutup form edit catatan"
+                className="p-1 text-slate-400 hover:text-slate-700 rounded-md cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <FieldLabel required>Hari &amp; Tanggal</FieldLabel>
+                <input
+                  type="date"
+                  required
+                  value={editDate}
+                  onChange={(e) => setEditDate(e.target.value)}
+                  className={inputClass}
+                />
+                {editDate && (
+                  <p className="text-[11px] text-sky-800 mt-0.5 font-medium">
+                    {getDayNameID(editDate)}
+                  </p>
+                )}
+              </div>
+              <div>
+                <FieldLabel required>Waktu / Sesi</FieldLabel>
+                <select
+                  value={editSlot}
+                  onChange={(e) => setEditSlot(e.target.value as SessionSlot)}
+                  className={inputClass}
+                >
+                  {SESSION_SLOTS.map((sl) => (
+                    <option key={sl} value={sl}>
+                      {sl}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <FieldLabel required>Nama Coach</FieldLabel>
+                <input
+                  type="text"
+                  required
+                  list="session-card-coach-list"
+                  value={editCoachName}
+                  onChange={(e) => setEditCoachName(e.target.value)}
+                  placeholder="Nama coach"
+                  className={inputClass}
+                />
+                <datalist id="session-card-coach-list">
+                  {coaches.map((c) => (
+                    <option key={c.id} value={c.name} />
+                  ))}
+                </datalist>
+              </div>
+              <div>
+                <FieldLabel required>Status Kehadiran</FieldLabel>
+                <select
+                  value={editStatus}
+                  onChange={(e) => setEditStatus(e.target.value as AttendanceStatus)}
+                  className={inputClass}
+                >
+                  {ATTENDANCE_STATUSES.map((st) => (
+                    <option key={st} value={st}>
+                      {st === 'Alfa' ? 'Alpa' : st}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <FieldLabel>Keterangan</FieldLabel>
+              <input
+                type="text"
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+                placeholder={
+                  !editingRow.attendance || editingRow.isManual
+                    ? 'manual (otomatis jika dikosongkan)'
+                    : 'Catatan tambahan (opsional)'
+                }
+                className={inputClass}
+              />
+            </div>
+
+            {editErr && (
+              <p className="text-xs font-medium text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-3 py-2">
+                {editErr}
+              </p>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={savingRow}
+                onClick={() => setEditingRow(null)}
+                className={secondaryBtnClass}
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                disabled={savingRow}
+                className={primaryBtnClass}
+              >
+                <Save className="w-4 h-4" />
+                {savingRow ? 'Menyimpan...' : 'Simpan Catatan'}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {editMsg && (
+          <p className="text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
+            {editMsg}
+          </p>
+        )}
 
         {/* Exhausted Package Actions: Download PNG Card + Send Text to Parent WA */}
         {isExhausted && (
