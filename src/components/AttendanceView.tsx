@@ -32,6 +32,7 @@ import {
   type Coach,
   type CoachAccount,
   type Member,
+  type MemberPrivateContact,
   type ProgramLevel,
   type SessionSlot,
 } from '../types/club';
@@ -58,10 +59,12 @@ import {
   statusTextColor,
 } from './UI';
 import { WhatsAppReminderModal } from './WhatsAppReminderModal';
+import { SessionCardModal } from './SessionCardModal';
 
 interface AttendanceViewProps {
   members: Member[];
   attendance: Attendance[];
+  memberContacts?: Record<string, MemberPrivateContact>;
   coachAccounts?: CoachAccount[];
   coaches?: Coach[];
   isCoachOnly?: boolean;
@@ -83,6 +86,7 @@ interface CoachOption {
 export function AttendanceView({
   members,
   attendance,
+  memberContacts = {},
   coachAccounts = [],
   coaches = [],
   isCoachOnly = false,
@@ -235,6 +239,9 @@ export function AttendanceView({
   // Cleanup duplicate attendance modal state (admin only)
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
   const [cleaningDuplicates, setCleaningDuplicates] = useState(false);
+
+  // Read-only Session Card Modal (Paket Sesi)
+  const [sessionCardMember, setSessionCardMember] = useState<Member | null>(null);
 
   useEffect(() => {
     if (!allowedLevels.includes(batchLevel) && allowedLevels.length > 0) {
@@ -1151,7 +1158,10 @@ export function AttendanceView({
       {packageMembers.length > 0 && (
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-base font-bold text-slate-900">Pemantauan Kuota Paket Pertemuan</h2>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">Pemantauan Kuota Paket Pertemuan</h2>
+              <p className="text-xs text-slate-500">Klik kartu siswa untuk membuka kotak catatan pertemuan lengkap.</p>
+            </div>
             {lowQuotaMembersCount > 0 && (
               <span className="inline-flex items-center px-2.5 py-1 rounded-md bg-rose-100 text-rose-800 border border-rose-300 text-xs font-semibold">
                 {lowQuotaMembersCount} peserta perlu perpanjang (sisa ≤ 2)
@@ -1166,10 +1176,19 @@ export function AttendanceView({
               return (
                 <div
                   key={m.id}
-                  className={`rounded-xl p-4 space-y-3 border ${
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => setSessionCardMember(m)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      setSessionCardMember(m);
+                    }
+                  }}
+                  className={`rounded-xl p-4 space-y-3 border transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-sky-500/40 ${
                     isLow
-                      ? 'bg-rose-50/40 border-rose-300'
-                      : 'bg-white border-slate-200'
+                      ? 'bg-rose-50/40 border-rose-300 hover:border-rose-400 hover:shadow-sm'
+                      : 'bg-white border-slate-200 hover:border-sky-300 hover:shadow-sm'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -1189,7 +1208,7 @@ export function AttendanceView({
                           : 'bg-sky-50 text-sky-700 border border-sky-200'
                       }`}
                     >
-                      Sisa {rem}
+                      {rem === 0 ? `Habis ${m.sessionQuota}/${m.sessionQuota}` : `Sisa ${rem}`}
                     </span>
                   </div>
                   <div className="space-y-1">
@@ -1212,8 +1231,14 @@ export function AttendanceView({
                         Perpanjangan terakhir: {formatDateID(m.packageRenewedDate)}
                       </p>
                     )}
+                    <p className="text-[11px] font-medium text-sky-700">
+                      Lihat catatan pertemuan →
+                    </p>
                   </div>
-                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <div
+                    className="flex flex-wrap items-center gap-2 pt-1"
+                    onClick={(e) => e.stopPropagation()}
+                  >
                     <button
                       type="button"
                       onClick={() => handleOpenAdd(m.id)}
@@ -1246,11 +1271,11 @@ export function AttendanceView({
                     {!isCoachOnly && isLow && (
                       <button
                         type="button"
-                        onClick={() => setReminderMember(m)}
+                        onClick={() => (rem === 0 ? setSessionCardMember(m) : setReminderMember(m))}
                         className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 rounded-lg transition-colors cursor-pointer"
                       >
                         <MessageCircle className="w-3.5 h-3.5" />
-                        Kirim Pengingat WA
+                        {rem === 0 ? 'Buka Kartu & Kirim ke WA' : 'Kirim Pengingat WA'}
                       </button>
                     )}
                   </div>
@@ -1902,6 +1927,14 @@ export function AttendanceView({
           </div>
         </div>
       </Modal>
+
+      <SessionCardModal
+        member={sessionCardMember}
+        attendance={attendance}
+        memberContacts={memberContacts}
+        isCoachOnly={isCoachOnly}
+        onClose={() => setSessionCardMember(null)}
+      />
 
       <WhatsAppReminderModal
         member={reminderMember}

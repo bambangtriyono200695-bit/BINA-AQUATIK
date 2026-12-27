@@ -777,6 +777,7 @@ function ClubApp() {
               {activeView === 'members' && (isAdmin || isCoach) && (
                 <MembersView
                   members={members}
+                  attendance={attendance}
                   coaches={coaches}
                   memberContacts={isAdmin ? memberContacts : {}}
                   readOnly={isCoachOnly}
@@ -788,6 +789,7 @@ function ClubApp() {
                 <AttendanceView
                   members={members}
                   attendance={attendance}
+                  memberContacts={isAdmin ? memberContacts : {}}
                   coachAccounts={isAdmin ? coachAccounts : []}
                   coaches={coaches}
                   isCoachOnly={isCoachOnly}

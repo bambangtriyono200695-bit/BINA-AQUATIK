@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
+  ClipboardList,
   Download,
   Lock,
   MessageCircle,
@@ -17,6 +18,7 @@ import {
   isMonthlySppLevel,
   isPackageLevel,
   PROGRAM_LEVELS,
+  type Attendance,
   type Coach,
   type Member,
   type MemberGender,
@@ -45,9 +47,11 @@ import {
   statusTextColor,
 } from './UI';
 import { WhatsAppReminderModal } from './WhatsAppReminderModal';
+import { SessionCardModal } from './SessionCardModal';
 
 interface MembersViewProps {
   members: Member[];
+  attendance?: Attendance[];
   coaches: Coach[];
   memberContacts?: Record<string, MemberPrivateContact>;
   readOnly?: boolean;
@@ -56,6 +60,7 @@ interface MembersViewProps {
 
 export function MembersView({
   members,
+  attendance = [],
   coaches,
   memberContacts = {},
   readOnly = false,
@@ -85,6 +90,9 @@ export function MembersView({
 
   // WhatsApp Reminder Modal
   const [reminderMember, setReminderMember] = useState<Member | null>(null);
+
+  // Read-only Session Card Modal (Paket Sesi)
+  const [sessionCardMember, setSessionCardMember] = useState<Member | null>(null);
 
   // Private Contact Modal (PII Isolated)
   const [contactMember, setContactMember] = useState<Member | null>(null);
@@ -423,9 +431,23 @@ export function MembersView({
                       </td>
                       <td className="px-4 py-3 text-right font-mono text-xs tabular-nums whitespace-nowrap">
                         {m.sessionQuota > 0 ? (
-                          <span className={rem <= 1 ? 'text-rose-700 font-bold' : rem <= 2 ? 'text-amber-700 font-semibold' : 'text-slate-700'}>
-                            {m.sessionUsed}/{m.sessionQuota} (sisa {rem})
-                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setSessionCardMember(m)}
+                            title="Klik untuk buka kartu catatan pertemuan"
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border transition-colors cursor-pointer ${
+                              rem === 0
+                                ? 'bg-rose-50 border-rose-300 text-rose-700 font-bold hover:bg-rose-100'
+                                : rem <= 2
+                                  ? 'bg-amber-50 border-amber-200 text-amber-800 font-semibold hover:bg-amber-100'
+                                  : 'bg-sky-50 border-sky-200 text-sky-800 font-semibold hover:bg-sky-100'
+                            }`}
+                          >
+                            <ClipboardList className="w-3.5 h-3.5 shrink-0" />
+                            <span>
+                              {m.sessionUsed}/{m.sessionQuota} (sisa {rem})
+                            </span>
+                          </button>
                         ) : isMonthlySppLevel(m.programLevel) ? (
                           <div className="space-y-0.5">
                             <span className="text-sky-700 font-semibold block">SPP Rp250.000</span>
@@ -781,6 +803,14 @@ export function MembersView({
           </div>
         </form>
       </Modal>
+
+      <SessionCardModal
+        member={sessionCardMember}
+        attendance={attendance}
+        memberContacts={memberContacts}
+        isCoachOnly={readOnly}
+        onClose={() => setSessionCardMember(null)}
+      />
 
       <WhatsAppReminderModal
         member={reminderMember}
