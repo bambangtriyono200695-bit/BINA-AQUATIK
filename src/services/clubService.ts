@@ -9,9 +9,14 @@ import {
   runTransaction,
   serverTimestamp,
   setDoc,
+  startAfter,
   updateDoc,
   where,
   writeBatch,
+  type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
+  type QuerySnapshot,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import {
@@ -248,16 +253,168 @@ export async function fetchPublicPbRecords(): Promise<PbRecord[]> {
   }
 }
 
+async function paginateDocs<T>(
+  buildQuery: (cursor: QueryDocumentSnapshot<DocumentData> | null) => Query<DocumentData>,
+  pageSize = 500,
+  maxPages = 20
+): Promise<{ id: string; data: T }[]> {
+  const results: { id: string; data: T }[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const snap: QuerySnapshot<DocumentData> = await getDocs(buildQuery(cursor));
+    if (snap.empty) break;
+    for (const d of snap.docs) {
+      results.push({ id: d.id, data: d.data() as T });
+    }
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return results;
+}
+
+/**
+ * Load all attendance documents for a specific date directly from Firestore.
+ * Uses pagination (no arbitrary 300/500 cap) and never drops records due to missing indexes.
+ */
+async function fetchAllAttendanceDocsForDate(
+  cleanDate: string,
+  isAdmin: boolean
+): Promise<{ id: string; data: Omit<Attendance, 'id'> }[]> {
+  if (isAdmin) {
+    try {
+      return await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+        cursor
+          ? query(
+              collection(db, 'attendance'),
+              where('sessionDate', '==', cleanDate),
+              startAfter(cursor),
+              limit(500)
+            )
+          : query(
+              collection(db, 'attendance'),
+              where('sessionDate', '==', cleanDate),
+              limit(500)
+            )
+      );
+    } catch {
+      const all = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+        cursor
+          ? query(collection(db, 'attendance'), startAfter(cursor), limit(500))
+          : query(collection(db, 'attendance'), limit(500))
+      );
+      return all.filter((row) => row.data.sessionDate === cleanDate);
+    }
+  }
+
+  try {
+    return await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+      cursor
+        ? query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            where('sessionDate', '==', cleanDate),
+            startAfter(cursor),
+            limit(500)
+          )
+        : query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            where('sessionDate', '==', cleanDate),
+            limit(500)
+          )
+    );
+  } catch {
+    // Fallback if composite index on (visibility, sessionDate) isn't built yet
+    const allPublic = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+      cursor
+        ? query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            startAfter(cursor),
+            limit(500)
+          )
+        : query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            limit(500)
+          )
+    );
+    return allPublic.filter((row) => row.data.sessionDate === cleanDate);
+  }
+}
+
+/**
+ * Load all attendance documents for a month (YYYY-MM) directly from Firestore.
+ */
+async function fetchAllAttendanceDocsForMonth(
+  monthKey: string,
+  isAdmin: boolean
+): Promise<{ id: string; data: Omit<Attendance, 'id'> }[]> {
+  const startDate = `${monthKey}-01`;
+  const endDate = `${monthKey}-31`;
+  if (isAdmin) {
+    try {
+      return await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+        cursor
+          ? query(
+              collection(db, 'attendance'),
+              where('sessionDate', '>=', startDate),
+              where('sessionDate', '<=', endDate),
+              startAfter(cursor),
+              limit(500)
+            )
+          : query(
+              collection(db, 'attendance'),
+              where('sessionDate', '>=', startDate),
+              where('sessionDate', '<=', endDate),
+              limit(500)
+            )
+      );
+    } catch {
+      const all = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+        cursor
+          ? query(collection(db, 'attendance'), startAfter(cursor), limit(500))
+          : query(collection(db, 'attendance'), limit(500))
+      );
+      return all.filter((row) => (row.data.sessionDate || '').startsWith(monthKey));
+    }
+  }
+
+  const allPublic = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+    cursor
+      ? query(
+          collection(db, 'attendance'),
+          where('visibility', '==', 'public'),
+          startAfter(cursor),
+          limit(500)
+        )
+      : query(
+          collection(db, 'attendance'),
+          where('visibility', '==', 'public'),
+          limit(500)
+        )
+  );
+  return allPublic.filter((row) => (row.data.sessionDate || '').startsWith(monthKey));
+}
+
 export async function fetchPublicAttendance(): Promise<Attendance[]> {
   try {
-    const q = query(
-      collection(db, 'attendance'),
-      where('visibility', '==', 'public'),
-      limit(1000)
+    const docs = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+      cursor
+        ? query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            startAfter(cursor),
+            limit(500)
+          )
+        : query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            limit(500)
+          )
     );
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<Attendance, 'id'>) }))
+    return docs
+      .map((d) => ({ id: d.id, ...d.data }))
       .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate) || b.sessionNumber - a.sessionNumber);
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'attendance');
@@ -743,7 +900,7 @@ export async function logAttendanceWithQuotaUpdate(
       const basePayload = {
         memberCode: sanitizeMemberCode(memberData.memberCode || input.memberCode),
         memberName: clampStr(memberData.fullName || input.memberName, 100),
-        programLevel: memberData.programLevel || input.programLevel,
+        programLevel: input.programLevel || existingData?.programLevel || memberData.programLevel,
         sessionNumber: sessionNum,
         totalSessions: quota,
         sessionDate: cleanDate,
@@ -2218,10 +2375,13 @@ export async function deleteReportCard(id: string): Promise<void> {
 // --- Coach Honor Automation & Admin Recap ---
 export async function fetchCoachHonors(): Promise<CoachHonor[]> {
   try {
-    const q = query(collection(db, 'coach_honors'), limit(500));
-    const snap = await getDocs(q);
-    return snap.docs
-      .map((d) => ({ id: d.id, ...(d.data() as Omit<CoachHonor, 'id'>) }))
+    const docs = await paginateDocs<Omit<CoachHonor, 'id'>>((cursor) =>
+      cursor
+        ? query(collection(db, 'coach_honors'), startAfter(cursor), limit(500))
+        : query(collection(db, 'coach_honors'), limit(500))
+    );
+    return docs
+      .map((d) => ({ id: d.id, ...d.data }))
       .sort((a, b) => b.sessionDate.localeCompare(a.sessionDate));
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'coach_honors');
@@ -2229,11 +2389,15 @@ export async function fetchCoachHonors(): Promise<CoachHonor[]> {
 }
 
 /**
- * Recompute coach honors deterministically from attendance rows on a specific date.
- * - Per-athlete classes (Pemula, Reguler, Privat, Privat Istimewa): counted ONLY for status 'Hadir'.
- * - Flat combined classes (Pra-Atlet + Atlet): counted ONCE per (coachEmail, sessionDate, sessionSlot).
- * - Other flat classes (Lanjutan): counted once per (coachEmail, sessionDate, sessionSlot).
- * - Already-paid ('Sudah Dibayar') honor docs are never modified or deleted.
+ * Recompute coach honors safely & idempotently from REAL attendance docs stored in Firestore.
+ * - NEVER deletes any attendance or coach_honors document.
+ * - NEVER overwrites an existing honor document with 0 present / Rp0.
+ * - Student level (e.g. Pemula) and class type (Reguler, Privat, Privat Istimewa) are distinct;
+ *   a Pemula-level student attending a Reguler class is valid and uses the attendance class type.
+ * - Per-athlete classes (Reguler Rp35.000, Privat Rp70.000, Privat Istimewa Rp100.000): counted for 'Hadir'.
+ * - Flat combined classes (Pra-Atlet + Atlet Rp50.000): counted ONCE per (coachEmail, sessionDate, sessionSlot).
+ * - Already-paid ('Sudah Dibayar') honor docs are never modified.
+ * - Skips Firestore writes when all honor fields already match (idempotent).
  */
 export async function syncCoachHonorsForDate(options: {
   sessionDate: string;
@@ -2241,8 +2405,9 @@ export async function syncCoachHonorsForDate(options: {
   fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
   filterCoachEmail?: string;
   isAdmin: boolean;
+  prefetchedAttendance?: { id: string; data: Omit<Attendance, 'id'> }[];
   knownSlotsToCheck?: { coachEmail: string; sessionSlot: SessionSlot; programLevel: ProgramLevel }[];
-}): Promise<{ synced: number; removed: number; locked: number }> {
+}): Promise<{ synced: number; unchanged: number; removed: number; locked: number }> {
   const cleanDate = clampStr(options.sessionDate, 20);
   const dayName = clampStr(getDayNameID(cleanDate), 30);
   const monthKey = cleanDate.slice(0, 7);
@@ -2276,34 +2441,14 @@ export async function syncCoachHonorsForDate(options: {
     }
   }
 
-  let attDocs: { id: string; data: Omit<Attendance, 'id'> }[] = [];
-  try {
-    const attSnap = await getDocs(
-      query(
-        collection(db, 'attendance'),
-        where('visibility', '==', 'public'),
-        where('sessionDate', '==', cleanDate),
-        limit(300)
-      )
-    );
-    attDocs = attSnap.docs.map((d) => ({ id: d.id, data: d.data() as Omit<Attendance, 'id'> }));
-  } catch {
-    // Fallback if composite index on (visibility, sessionDate) isn't built yet
-    const attSnap = await getDocs(
-      query(
-        collection(db, 'attendance'),
-        where('visibility', '==', 'public'),
-        limit(500)
-      )
-    );
-    attDocs = attSnap.docs
-      .map((d) => ({ id: d.id, data: d.data() as Omit<Attendance, 'id'> }))
-      .filter((row) => row.data.sessionDate === cleanDate);
-  }
+  // Primary source of truth: real Firestore attendance documents (never truncated local state)
+  const attDocs =
+    options.prefetchedAttendance ?? (await fetchAllAttendanceDocsForDate(cleanDate, options.isAdmin));
 
   const rows = attDocs
     .map((d) => ({ id: d.id, ...d.data }))
     .filter((a) => {
+      if (a.sessionDate !== cleanDate) return false;
       const email = (a.coachEmail || '').trim().toLowerCase();
       if (!email) return false;
       if (filterEmail && email !== filterEmail) return false;
@@ -2352,9 +2497,8 @@ export async function syncCoachHonorsForDate(options: {
   }
 
   let synced = 0;
-  let removed = 0;
+  let unchanged = 0;
   let locked = 0;
-  const activeDocIds = new Set<string>();
 
   for (const bucket of groups.values()) {
     const ref = doc(db, 'coach_honors', bucket.docId);
@@ -2368,8 +2512,15 @@ export async function syncCoachHonorsForDate(options: {
     const exists = Boolean(existingSnap?.exists());
     const existingData = exists ? (existingSnap!.data() as Omit<CoachHonor, 'id'>) : null;
     if (existingData?.status === 'Sudah Dibayar') {
-      activeDocIds.add(bucket.docId);
       locked += 1;
+      continue;
+    }
+
+    // Never delete or zero out existing honor docs during sync
+    if (bucket.presentCount === 0) {
+      if (exists) {
+        unchanged += 1;
+      }
       continue;
     }
 
@@ -2377,11 +2528,14 @@ export async function syncCoachHonorsForDate(options: {
     const effectiveLevel: ProgramLevel =
       exists && existingData ? existingData.programLevel : bucket.primaryLevel;
     const acc = accountMap.get(bucket.coachEmail);
-    const configuredRate = acc?.honorRates?.[effectiveLevel];
-    const rate = Math.max(
-      0,
-      Math.min(10000000, Number(configuredRate ?? DEFAULT_HONOR_RATES[effectiveLevel] ?? 0))
-    );
+    const hasCustomRate =
+      acc?.honorRates != null &&
+      Object.prototype.hasOwnProperty.call(acc.honorRates, effectiveLevel) &&
+      acc.honorRates[effectiveLevel] !== undefined;
+    const rawRate = hasCustomRate
+      ? Number(acc!.honorRates![effectiveLevel])
+      : Number(DEFAULT_HONOR_RATES[effectiveLevel] ?? 0);
+    const rate = Math.max(0, Math.min(10000000, Number.isFinite(rawRate) ? rawRate : 0));
 
     const hasCombinedBoth =
       bucket.levels.has('Atlet') && bucket.levels.has('Pra-Atlet');
@@ -2397,35 +2551,16 @@ export async function syncCoachHonorsForDate(options: {
         : effectiveLevel;
 
     const totalHonor =
-      bucket.presentCount === 0
-        ? 0
-        : bucket.scheme === 'per_atlet'
-          ? bucket.presentCount * rate
-          : rate;
+      bucket.scheme === 'per_atlet' ? bucket.presentCount * rate : rate;
 
-    if (bucket.presentCount === 0 || (bucket.scheme === 'flat_sesi' && totalHonor === 0 && !exists)) {
+    // Never create a Rp0 honor record or overwrite an existing positive honor with Rp0
+    if (totalHonor === 0) {
       if (exists) {
-        if (options.isAdmin) {
-          await deleteDoc(ref);
-          removed += 1;
-        } else {
-          await updateDoc(ref, {
-            coachName: bucket.coachName,
-            sessionSlot: bucket.sessionSlot,
-            classLabel,
-            scheme: bucket.scheme,
-            presentCount: 0,
-            rate,
-            totalHonor: 0,
-            updatedAt: serverTimestamp(),
-          });
-          removed += 1;
-        }
+        unchanged += 1;
       }
       continue;
     }
 
-    activeDocIds.add(bucket.docId);
     if (!exists) {
       await setDoc(ref, {
         coachEmail: bucket.coachEmail,
@@ -2445,6 +2580,19 @@ export async function syncCoachHonorsForDate(options: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      synced += 1;
+    } else if (
+      existingData &&
+      existingData.coachName === bucket.coachName &&
+      existingData.sessionSlot === bucket.sessionSlot &&
+      existingData.classLabel === classLabel &&
+      existingData.scheme === bucket.scheme &&
+      existingData.presentCount === bucket.presentCount &&
+      existingData.rate === rate &&
+      existingData.totalHonor === totalHonor
+    ) {
+      // Idempotent: already identical in Firestore, skip write
+      unchanged += 1;
     } else {
       await updateDoc(ref, {
         coachName: bucket.coachName,
@@ -2456,94 +2604,47 @@ export async function syncCoachHonorsForDate(options: {
         totalHonor,
         updatedAt: serverTimestamp(),
       });
-    }
-    synced += 1;
-  }
-
-  // Admin: clean up any orphaned unpaid honor docs on this date
-  if (options.isAdmin) {
-    try {
-      const hSnap = await getDocs(
-        query(collection(db, 'coach_honors'), where('sessionDate', '==', cleanDate), limit(100))
-      );
-      for (const hDoc of hSnap.docs) {
-        if (activeDocIds.has(hDoc.id)) continue;
-        const data = hDoc.data() as Omit<CoachHonor, 'id'>;
-        if (filterEmail && data.coachEmail.toLowerCase() !== filterEmail) continue;
-        if (data.status === 'Sudah Dibayar') {
-          locked += 1;
-          continue;
-        }
-        await deleteDoc(doc(db, 'coach_honors', hDoc.id));
-        removed += 1;
-      }
-    } catch {
-      // Non-fatal cleanup
-    }
-  } else if (options.knownSlotsToCheck && filterEmail) {
-    // Coach: zero out known unpaid honor docs if all athletes in that slot were changed away/not-present
-    for (const item of options.knownSlotsToCheck) {
-      const docId = makeHonorDocId(item.coachEmail, cleanDate, item.programLevel, item.sessionSlot);
-      if (activeDocIds.has(docId)) continue;
-      if (item.coachEmail.trim().toLowerCase() !== filterEmail) continue;
-      try {
-        const ref = doc(db, 'coach_honors', docId);
-        const snap = await getDoc(ref);
-        if (!snap.exists()) continue;
-        const data = snap.data() as Omit<CoachHonor, 'id'>;
-        if (data.status === 'Sudah Dibayar') continue;
-        const acc = accountMap.get(filterEmail);
-        const rate = Math.max(
-          0,
-          Number(acc?.honorRates?.[data.programLevel] ?? DEFAULT_HONOR_RATES[data.programLevel] ?? 0)
-        );
-        await updateDoc(ref, {
-          coachName: clampStr(acc?.name || data.coachName, 100),
-          sessionSlot: item.sessionSlot,
-          classLabel: data.classLabel || data.programLevel,
-          scheme: data.scheme || getHonorSchemeForLevel(data.programLevel),
-          presentCount: 0,
-          rate,
-          totalHonor: 0,
-          updatedAt: serverTimestamp(),
-        });
-        removed += 1;
-      } catch {
-        // Ignore missing/unauthorized
-      }
+      synced += 1;
     }
   }
 
-  return { synced, removed, locked };
+  return { synced, unchanged, removed: 0, locked };
 }
 
 export async function syncCoachHonorsForMonth(options: {
   monthKey: string;
   coachAccounts: CoachAccount[];
-  attendance: Attendance[];
-}): Promise<{ datesProcessed: number; synced: number; removed: number; locked: number }> {
-  const uniqueDates = Array.from(
-    new Set(
-      options.attendance
-        .filter((a) => a.sessionDate.startsWith(options.monthKey) && Boolean((a.coachEmail || '').trim()))
-        .map((a) => a.sessionDate)
-    )
-  ).sort();
+  attendance?: Attendance[];
+}): Promise<{ datesProcessed: number; synced: number; unchanged: number; removed: number; locked: number }> {
+  // Always read directly from Firestore (never rely on potentially stale/empty local cache)
+  const monthDocs = await fetchAllAttendanceDocsForMonth(options.monthKey, true);
+  const byDate = new Map<string, { id: string; data: Omit<Attendance, 'id'> }[]>();
+  for (const row of monthDocs) {
+    const email = (row.data.coachEmail || '').trim();
+    const date = (row.data.sessionDate || '').trim();
+    if (!email || !date || !date.startsWith(options.monthKey)) continue;
+    const list = byDate.get(date) || [];
+    list.push(row);
+    byDate.set(date, list);
+  }
+
+  const uniqueDates = Array.from(byDate.keys()).sort();
 
   let synced = 0;
-  let removed = 0;
+  let unchanged = 0;
   let locked = 0;
   for (const d of uniqueDates) {
     const res = await syncCoachHonorsForDate({
       sessionDate: d,
       coachAccounts: options.coachAccounts,
       isAdmin: true,
+      prefetchedAttendance: byDate.get(d) || [],
     });
     synced += res.synced;
-    removed += res.removed;
+    unchanged += res.unchanged;
     locked += res.locked;
   }
-  return { datesProcessed: uniqueDates.length, synced, removed, locked };
+  return { datesProcessed: uniqueDates.length, synced, unchanged, removed: 0, locked };
 }
 
 export async function saveDailyBatchAttendanceAndHonor(input: {
@@ -2578,6 +2679,22 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
   let newlyDeductedCount = 0;
   let refundedCount = 0;
 
+  // Read existing Firestore docs for this date so legacy/random-ID records are matched accurately
+  // and never duplicated or mis-refunded when local state is stale.
+  const existingByMemberSlot = new Map<string, string>();
+  try {
+    const existingDocs = await fetchAllAttendanceDocsForDate(cleanDate, input.isAdmin);
+    for (const row of existingDocs) {
+      const rowSlot: SessionSlot = row.data.sessionSlot || 'Sore';
+      const key = `${row.data.memberId}__${rowSlot}`;
+      if (!existingByMemberSlot.has(key)) {
+        existingByMemberSlot.set(key, row.id);
+      }
+    }
+  } catch {
+    // Non-fatal fallback to deterministic IDs
+  }
+
   // Chunk into small transactions of 5 members so Firestore security rules never exceed
   // per-batch exists()/get() document lookup limits while keeping quota updates atomic.
   const CHUNK_SIZE = 5;
@@ -2592,7 +2709,10 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
         // Phase 1: Read all attendance + member docs before any writes
         const snaps = await Promise.all(
           chunk.map(async (entry) => {
-            const attId = entry.existingDocId || makeAttendanceDocId(entry.member.id, cleanDate, slot);
+            const attId =
+              entry.existingDocId ||
+              existingByMemberSlot.get(`${entry.member.id}__${slot}`) ||
+              makeAttendanceDocId(entry.member.id, cleanDate, slot);
             const attRef = doc(db, 'attendance', attId);
             const memberRef = doc(db, 'members', entry.member.id);
             const [attSnap, memberSnap] = await Promise.all([
@@ -2636,7 +2756,8 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
           const payload = {
             memberCode: sanitizeMemberCode(memberData.memberCode || entry.member.memberCode),
             memberName: clampStr(memberData.fullName || entry.member.fullName, 100),
-            programLevel: memberData.programLevel || entry.member.programLevel,
+            // Preserve the session class type (e.g. Reguler) rather than overwriting with student level (e.g. Pemula)
+            programLevel: input.programLevel || existingData?.programLevel || memberData.programLevel,
             sessionNumber: sessionNum,
             totalSessions: quota,
             sessionDate: cleanDate,
@@ -2685,9 +2806,6 @@ export async function saveDailyBatchAttendanceAndHonor(input: {
       fallbackCoachAccount: input.fallbackCoachAccount,
       filterCoachEmail: input.filterCoachEmail,
       isAdmin: input.isAdmin,
-      knownSlotsToCheck: input.filterCoachEmail
-        ? [{ coachEmail: input.filterCoachEmail, sessionSlot: slot, programLevel: input.programLevel }]
-        : undefined,
     });
 
     return {

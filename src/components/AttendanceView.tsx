@@ -189,6 +189,7 @@ export function AttendanceView({
 
   // Single-record add modal state
   const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.id || '');
+  const [entryClassLevel, setEntryClassLevel] = useState<ProgramLevel>(allowedLevels[0] || 'Reguler');
   const [sessionDate, setSessionDate] = useState(new Date().toISOString().slice(0, 10));
   const [sessionSlot, setSessionSlot] = useState<SessionSlot>('Sore');
   const [status, setStatus] = useState<AttendanceStatus>('Hadir');
@@ -443,6 +444,11 @@ export function AttendanceView({
     const target = memberId || scopedMembers[0]?.id || '';
     setSelectedMemberId(target);
     const found = scopedMembers.find((m) => m.id === target);
+    setEntryClassLevel(
+      found && found.programLevel !== 'Lanjutan'
+        ? found.programLevel
+        : batchLevel
+    );
     const nextIdx = found ? found.sessionUsed % BEGINNER_MATERIALS.length : 0;
     setMaterialCovered(
       found && isPackageLevel(found.programLevel)
@@ -482,7 +488,7 @@ export function AttendanceView({
           memberId: selectedMember.id,
           memberCode: selectedMember.memberCode,
           memberName: selectedMember.fullName,
-          programLevel: selectedMember.programLevel,
+          programLevel: entryClassLevel || selectedMember.programLevel,
           sessionNumber: projectedSessionNum,
           totalSessions: selectedMember.sessionQuota,
           sessionDate,
@@ -1334,8 +1340,13 @@ export function AttendanceView({
               onChange={(e) => {
                 setSelectedMemberId(e.target.value);
                 const found = scopedMembers.find((m) => m.id === e.target.value);
-                if (found && isPackageLevel(found.programLevel)) {
-                  setMaterialCovered(BEGINNER_MATERIALS[found.sessionUsed % BEGINNER_MATERIALS.length]);
+                if (found) {
+                  if (found.programLevel !== 'Lanjutan') {
+                    setEntryClassLevel(found.programLevel);
+                  }
+                  if (isPackageLevel(found.programLevel)) {
+                    setMaterialCovered(BEGINNER_MATERIALS[found.sessionUsed % BEGINNER_MATERIALS.length]);
+                  }
                 }
               }}
               className={inputClass}
@@ -1350,6 +1361,27 @@ export function AttendanceView({
                 </option>
               ))}
             </select>
+          </div>
+
+          <div>
+            <FieldLabel required>Kelas Sesi (untuk absensi &amp; tarif honor)</FieldLabel>
+            <select
+              value={entryClassLevel}
+              onChange={(e) => setEntryClassLevel(e.target.value as ProgramLevel)}
+              className={inputClass}
+            >
+              {allowedLevels.map((lvl) => (
+                <option key={lvl} value={lvl}>
+                  {lvl}
+                  {(honorRates?.[lvl] ?? DEFAULT_HONOR_RATES[lvl] ?? 0) > 0
+                    ? ` (${formatRupiah(honorRates?.[lvl] ?? DEFAULT_HONOR_RATES[lvl] ?? 0)}${getHonorSchemeForLevel(lvl) === 'per_atlet' ? '/anak' : '/sesi'})`
+                    : ''}
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Level siswa (mis. Pemula) boleh berbeda dengan tipe kelas (mis. Reguler).
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">

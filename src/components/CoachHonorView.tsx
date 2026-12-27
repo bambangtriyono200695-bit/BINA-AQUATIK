@@ -254,12 +254,11 @@ export function CoachHonorView({
       const res = await syncCoachHonorsForMonth({
         monthKey: selectedMonth,
         coachAccounts,
-        attendance,
       });
       setFeedback(
-        `Sinkronisasi selesai (${res.datesProcessed} tanggal): ${res.synced} sesi diperbarui, ${res.removed} data kosong dibersihkan${
+        `Sinkronisasi selesai (${res.datesProcessed} tanggal dari database): ${res.synced} sesi diperbarui, ${res.unchanged} sesi sudah sesuai${
           res.locked > 0 ? `, ${res.locked} sesi sudah dibayar tetap aman` : ''
-        }.`
+        }. Tidak ada data yang dihapus.`
       );
       await onRefreshData();
     } catch (err) {
