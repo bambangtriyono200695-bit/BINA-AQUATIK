@@ -3,7 +3,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   query,
   runTransaction,
@@ -24,6 +26,7 @@ import {
   clampStr,
   DEFAULT_HONOR_RATES,
   FLAT_COMBINED_ATHLETE_LEVELS,
+  formatDateID,
   formatPeriodID,
   getDayNameID,
   getGraceEndDate,
@@ -32,6 +35,8 @@ import {
   isMonthlySppLevel,
   isPackageLevel,
   isSafeImageSrc,
+  makeAdjustmentDocId,
+  makeAttendanceCoachDayKey,
   makeAttendanceDocId,
   makeAttendanceUniqueKey,
   makeHonorDocId,
@@ -59,6 +64,23 @@ import {
   type SessionSlot,
   type SwimEvent,
 } from '../types/club';
+import {
+  ADJUSTMENT_MARKER,
+  computeMemberSessionSummary,
+  isAdjustmentRow,
+  isManualCardRow,
+  MANUAL_CARD_MARKER,
+  MATCHED_HONOR_MARKER,
+} from '../utils/sessionCardExport';
+
+export class DuplicateAttendanceError extends Error {
+  public readonly existing: Attendance;
+  constructor(message: string, existing: Attendance) {
+    super(message);
+    this.name = 'DuplicateAttendanceError';
+    this.existing = existing;
+  }
+}
 
 const PUBLIC_LIMIT = 200;
 
@@ -82,8 +104,8 @@ export function formatFriendlyError(err: unknown, fallback: string): string {
   if (lower.includes('permission') || lower.includes('insufficient')) {
     return `${fallback} (Izin akses ditolak server. Pastikan email akun Anda terdaftar aktif sebagai pelatih/admin lalu coba muat ulang halaman.)`;
   }
-  if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable')) {
-    return `${fallback} (Koneksi internet terputus. Coba periksa jaringan lalu simpan kembali.)`;
+  if (lower.includes('offline') || lower.includes('network') || lower.includes('unavailable') || lower.includes('client is offline')) {
+    return `${fallback} (Koneksi internet terputus. Isian Anda masih tersimpan di layar, periksa jaringan lalu coba lagi.)`;
   }
   if (lower.includes('index') || lower.includes('failed-precondition')) {
     return `${fallback} (Data server sedang disiapkan. Silakan coba simpan ulang beberapa saat lagi.)`;
@@ -229,7 +251,7 @@ export async function fetchPublicMembers(): Promise<Member[]> {
       where('visibility', '==', 'public'),
       limit(PUBLIC_LIMIT)
     );
-    const snap = await getDocs(q);
+    const snap = await getDocsFromServer(q);
     return snap.docs
       .map((d) => ({ id: d.id, ...(d.data() as Omit<Member, 'id'>) }))
       .sort((a, b) => a.memberCode.localeCompare(b.memberCode));
@@ -273,17 +295,41 @@ async function paginateDocs<T>(
   return results;
 }
 
+function isIndexError(err: unknown): boolean {
+  const raw = err instanceof Error ? err.message.toLowerCase() : String(err || '').toLowerCase();
+  return raw.includes('index') || raw.includes('failed-precondition');
+}
+
+async function paginateDocsFromServer<T>(
+  buildQuery: (cursor: QueryDocumentSnapshot<DocumentData> | null) => Query<DocumentData>,
+  pageSize = 500,
+  maxPages = 20
+): Promise<{ id: string; data: T }[]> {
+  const results: { id: string; data: T }[] = [];
+  let cursor: QueryDocumentSnapshot<DocumentData> | null = null;
+  for (let page = 0; page < maxPages; page++) {
+    const snap: QuerySnapshot<DocumentData> = await getDocsFromServer(buildQuery(cursor));
+    if (snap.empty) break;
+    for (const d of snap.docs) {
+      results.push({ id: d.id, data: d.data() as T });
+    }
+    if (snap.docs.length < pageSize) break;
+    cursor = snap.docs[snap.docs.length - 1];
+  }
+  return results;
+}
+
 /**
- * Load all attendance documents for a specific date directly from Firestore.
- * Uses pagination (no arbitrary 300/500 cap) and never drops records due to missing indexes.
+ * Strictly load all attendance documents for a specific date directly from the Firestore SERVER.
+ * Throws on offline/permission/network errors so writes never run against stale local cache.
  */
-async function fetchAllAttendanceDocsForDate(
+async function fetchAllAttendanceDocsForDateStrict(
   cleanDate: string,
   isAdmin: boolean
 ): Promise<{ id: string; data: Omit<Attendance, 'id'> }[]> {
   if (isAdmin) {
     try {
-      return await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+      return await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) =>
         cursor
           ? query(
               collection(db, 'attendance'),
@@ -297,8 +343,9 @@ async function fetchAllAttendanceDocsForDate(
               limit(500)
             )
       );
-    } catch {
-      const all = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+    } catch (err) {
+      if (!isIndexError(err)) throw err;
+      const all = await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) =>
         cursor
           ? query(collection(db, 'attendance'), startAfter(cursor), limit(500))
           : query(collection(db, 'attendance'), limit(500))
@@ -308,7 +355,7 @@ async function fetchAllAttendanceDocsForDate(
   }
 
   try {
-    return await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+    return await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) =>
       cursor
         ? query(
             collection(db, 'attendance'),
@@ -324,9 +371,9 @@ async function fetchAllAttendanceDocsForDate(
             limit(500)
           )
     );
-  } catch {
-    // Fallback if composite index on (visibility, sessionDate) isn't built yet
-    const allPublic = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+  } catch (err) {
+    if (!isIndexError(err)) throw err;
+    const allPublic = await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) =>
       cursor
         ? query(
             collection(db, 'attendance'),
@@ -341,6 +388,59 @@ async function fetchAllAttendanceDocsForDate(
           )
     );
     return allPublic.filter((row) => row.data.sessionDate === cleanDate);
+  }
+}
+
+async function fetchAllAttendanceDocsForDate(
+  cleanDate: string,
+  isAdmin: boolean
+): Promise<{ id: string; data: Omit<Attendance, 'id'> }[]> {
+  return fetchAllAttendanceDocsForDateStrict(cleanDate, isAdmin);
+}
+
+/**
+ * Load all attendance docs for a single member from the Firestore server so quota calculation
+ * always uses real rows rather than a potentially drifted integer.
+ */
+async function fetchMemberAttendanceDocsFromServer(
+  memberId: string,
+  isAdmin: boolean
+): Promise<Attendance[]> {
+  try {
+    const docs = await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) => {
+      if (isAdmin) {
+        return cursor
+          ? query(collection(db, 'attendance'), where('memberId', '==', memberId), startAfter(cursor), limit(500))
+          : query(collection(db, 'attendance'), where('memberId', '==', memberId), limit(500));
+      }
+      return cursor
+        ? query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            where('memberId', '==', memberId),
+            startAfter(cursor),
+            limit(500)
+          )
+        : query(
+            collection(db, 'attendance'),
+            where('visibility', '==', 'public'),
+            where('memberId', '==', memberId),
+            limit(500)
+          );
+    });
+    return docs.map((d) => ({ id: d.id, ...d.data }));
+  } catch (err) {
+    if (!isIndexError(err)) throw err;
+    const all = await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) =>
+      isAdmin
+        ? cursor
+          ? query(collection(db, 'attendance'), startAfter(cursor), limit(500))
+          : query(collection(db, 'attendance'), limit(500))
+        : cursor
+          ? query(collection(db, 'attendance'), where('visibility', '==', 'public'), startAfter(cursor), limit(500))
+          : query(collection(db, 'attendance'), where('visibility', '==', 'public'), limit(500))
+    );
+    return all.filter((row) => row.data.memberId === memberId).map((d) => ({ id: d.id, ...d.data }));
   }
 }
 
@@ -400,7 +500,7 @@ async function fetchAllAttendanceDocsForMonth(
 
 export async function fetchPublicAttendance(): Promise<Attendance[]> {
   try {
-    const docs = await paginateDocs<Omit<Attendance, 'id'>>((cursor) =>
+    const docs = await paginateDocsFromServer<Omit<Attendance, 'id'>>((cursor) =>
       cursor
         ? query(
             collection(db, 'attendance'),
@@ -2456,7 +2556,7 @@ export async function deleteReportCard(id: string): Promise<void> {
 // --- Coach Honor Automation & Admin Recap ---
 export async function fetchCoachHonors(): Promise<CoachHonor[]> {
   try {
-    const docs = await paginateDocs<Omit<CoachHonor, 'id'>>((cursor) =>
+    const docs = await paginateDocsFromServer<Omit<CoachHonor, 'id'>>((cursor) =>
       cursor
         ? query(collection(db, 'coach_honors'), startAfter(cursor), limit(500))
         : query(collection(db, 'coach_honors'), limit(500))
@@ -2588,12 +2688,7 @@ export async function syncCoachHonorsForDate(options: {
 
   for (const bucket of groups.values()) {
     const ref = doc(db, 'coach_honors', bucket.docId);
-    let existingSnap;
-    try {
-      existingSnap = await getDoc(ref);
-    } catch {
-      existingSnap = null;
-    }
+    const existingSnap = await getDocFromServer(ref);
 
     const exists = Boolean(existingSnap?.exists());
     const existingData = exists ? (existingSnap!.data() as Omit<CoachHonor, 'id'>) : null;
@@ -3205,64 +3300,1286 @@ export async function saveManualSessionCardEntry(input: {
   const slot: SessionSlot = input.sessionSlot || 'Sore';
   const cleanCoachName = clampStr((input.coachName || '').trim() || input.member.coachName || 'Pelatih', 80);
   const rawNotes = (input.notes || '').trim();
-  const isManualDoc = !input.existing || input.existing.materialCovered === 'Catatan Manual Kartu';
-  const finalNotes = clampStr(rawNotes || (isManualDoc ? 'manual' : ''), 250);
+  const isEditingAdjustment = Boolean(input.existing && isAdjustmentRow(input.existing));
+  const isManualDoc = !input.existing || isManualCardRow(input.existing);
+  const finalNotes = clampStr(
+    rawNotes && rawNotes !== ADJUSTMENT_MARKER ? rawNotes : isManualDoc ? 'manual' : '',
+    250
+  );
 
   if (input.existing) {
     const attRef = doc(db, 'attendance', input.existing.id);
     try {
-      await updateDoc(attRef, {
+      const patch: Record<string, unknown> = {
         sessionDate: cleanDate,
         sessionSlot: slot,
         coachName: cleanCoachName,
         status: input.status,
         notes: finalNotes,
-      });
+      };
+      // Converting an adjustment placeholder row to a completed manual row removes it from the incomplete list
+      if (isEditingAdjustment) {
+        patch.materialCovered = MANUAL_CARD_MARKER;
+      }
+      await updateDoc(attRef, patch);
+      const checkSnap = await getDocFromServer(attRef);
+      if (!checkSnap.exists()) {
+        throw new Error('Server belum mengonfirmasi penyimpanan catatan manual.');
+      }
       return input.existing.id;
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, `attendance/${input.existing.id}`);
     }
   }
 
-  // Creating a manual card row: use deterministic unique key doc ID to avoid duplicates,
-  // or update if a doc already exists for that exact (tanggal + sesi + kelas + memberId).
+  // Creating a manual card row: never collide with or overwrite a real coach attendance doc.
+  // Use a dedicated `att_man_` prefix and verify directly from server.
   const targetLevel = input.member.programLevel;
-  const attId = makeAttendanceDocId(input.member.id, cleanDate, slot, targetLevel);
+  const cleanMember = input.member.id.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  const cleanDateCompact = cleanDate.replace(/[^0-9]/g, '');
+  const cleanSlot = slot.toLowerCase();
+  const attId = `att_man_${cleanMember}_${cleanDateCompact}_${cleanSlot}_${String(Math.max(1, input.rowNumber || 1)).padStart(2, '0')}`.slice(0, 120);
   const attRef = doc(db, 'attendance', attId);
   try {
-    const existingSnap = await getDoc(attRef);
+    const existingSnap = await getDocFromServer(attRef);
     if (existingSnap.exists()) {
       await updateDoc(attRef, {
         sessionDate: cleanDate,
         sessionSlot: slot,
         coachName: cleanCoachName,
         status: input.status,
+        materialCovered: MANUAL_CARD_MARKER,
         notes: finalNotes,
       });
-      return attId;
+    } else {
+      await setDoc(attRef, {
+        memberId: input.member.id,
+        memberCode: sanitizeMemberCode(input.member.memberCode),
+        memberName: clampStr(input.member.fullName, 100),
+        programLevel: targetLevel,
+        sessionNumber: Math.max(0, Math.min(1000, Math.round(input.rowNumber || 0))),
+        totalSessions: Math.max(0, Math.min(1000, Number(input.member.sessionQuota) || 0)),
+        sessionDate: cleanDate,
+        sessionSlot: slot,
+        status: input.status,
+        materialCovered: MANUAL_CARD_MARKER,
+        coachId: '',
+        coachName: cleanCoachName,
+        coachEmail: '',
+        submissionId: attId,
+        notes: finalNotes,
+        visibility: 'public' as const,
+        createdAt: serverTimestamp(),
+      });
     }
 
-    await setDoc(attRef, {
-      memberId: input.member.id,
-      memberCode: sanitizeMemberCode(input.member.memberCode),
-      memberName: clampStr(input.member.fullName, 100),
-      programLevel: targetLevel,
-      sessionNumber: Math.max(0, Math.min(1000, Math.round(input.rowNumber || 0))),
-      totalSessions: Math.max(0, Math.min(1000, Number(input.member.sessionQuota) || 0)),
-      sessionDate: cleanDate,
-      sessionSlot: slot,
-      status: input.status,
-      materialCovered: 'Catatan Manual Kartu',
-      coachId: '',
-      coachName: cleanCoachName,
-      coachEmail: '',
-      notes: finalNotes,
-      visibility: 'public' as const,
-      createdAt: serverTimestamp(),
-    });
+    const checkSnap = await getDocFromServer(attRef);
+    if (!checkSnap.exists()) {
+      throw new Error('Server belum mengonfirmasi penyimpanan catatan manual.');
+    }
     return attId;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `attendance/${attId}`);
   }
 }
+
+// ============================================================================
+// ATOMIC ATTENDANCE + HONOR + SERVER-VERIFIED WRITES (Kasus 1 & Kasus 2 Fix)
+// ============================================================================
+
+function resolveCoachRate(
+  coachEmail: string,
+  level: ProgramLevel,
+  coachAccounts: CoachAccount[],
+  fallback?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> }
+): { coachName: string; rate: number } {
+  const cleanEmail = coachEmail.trim().toLowerCase();
+  const acc = coachAccounts.find((a) => a.email.trim().toLowerCase() === cleanEmail);
+  const effectiveRates =
+    acc?.honorRates ??
+    (fallback && fallback.email.trim().toLowerCase() === cleanEmail ? fallback.honorRates : undefined);
+  const effectiveName =
+    acc?.name ||
+    (fallback && fallback.email.trim().toLowerCase() === cleanEmail ? fallback.name : '') ||
+    'Pelatih';
+
+  const hasCustom =
+    effectiveRates != null &&
+    Object.prototype.hasOwnProperty.call(effectiveRates, level) &&
+    effectiveRates[level] !== undefined;
+  const rawRate = hasCustom ? Number(effectiveRates![level]) : Number(DEFAULT_HONOR_RATES[level] ?? 0);
+  const rate = Math.max(0, Math.min(10000000, Number.isFinite(rawRate) ? rawRate : 0));
+  return { coachName: clampStr(effectiveName, 100), rate };
+}
+
+function buildHonorPayloadFromPresentSet(params: {
+  coachEmail: string;
+  coachName: string;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  level: ProgramLevel;
+  presentMemberIds: Set<string>;
+  presentLevels: Set<ProgramLevel>;
+  rate: number;
+  existingHonor: Omit<CoachHonor, 'id'> | null;
+}) {
+  const {
+    coachEmail,
+    coachName,
+    sessionDate,
+    sessionSlot,
+    level,
+    presentMemberIds,
+    presentLevels,
+    rate,
+    existingHonor,
+  } = params;
+  const effectiveLevel: ProgramLevel = existingHonor ? existingHonor.programLevel : level;
+  const scheme = getHonorSchemeForLevel(effectiveLevel);
+  const presentCount = presentMemberIds.size;
+  const hasCombinedBoth = presentLevels.has('Atlet') && presentLevels.has('Pra-Atlet');
+  const classLabel =
+    scheme === 'flat_sesi' && FLAT_COMBINED_ATHLETE_LEVELS.includes(effectiveLevel)
+      ? hasCombinedBoth
+        ? 'Atlet & Pra-Atlet'
+        : presentLevels.has('Atlet')
+          ? 'Atlet'
+          : presentLevels.has('Pra-Atlet')
+            ? 'Pra-Atlet'
+            : effectiveLevel
+      : effectiveLevel;
+  const totalHonor = presentCount === 0 ? 0 : scheme === 'per_atlet' ? presentCount * rate : rate;
+
+  return {
+    effectiveLevel,
+    scheme,
+    classLabel,
+    presentCount,
+    rate,
+    totalHonor,
+    dayName: clampStr(getDayNameID(sessionDate), 30),
+    monthKey: sessionDate.slice(0, 7),
+    coachEmail,
+    coachName,
+    sessionDate,
+    sessionSlot,
+  };
+}
+
+export interface AtomicAttendanceProof {
+  attendanceId: string;
+  submissionId: string;
+  memberId: string;
+  memberName: string;
+  programLevel: ProgramLevel;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  status: Attendance['status'];
+  sessionUsed: number;
+  sessionQuota: number;
+  delta: number;
+  coachName: string;
+  honorAmount: number;
+  honorDocId: string;
+  honorLocked: boolean;
+  verifiedFromServer: true;
+}
+
+/**
+ * Atomically saves ONE student's attendance + member quota + coach honor in a single Firestore transaction.
+ * - Checks duplicate `(memberId, sessionDate, coach, programLevel)` against live server data.
+ * - Preserves legacy manual count gaps (never drops Rasi from 8 to lower).
+ * - Never writes honor without attendance or attendance without honor.
+ * - Re-reads from Firestore SERVER before returning proof.
+ */
+export async function saveSingleAttendanceAtomic(input: {
+  member: Member;
+  programLevel: ProgramLevel;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  status: Attendance['status'];
+  coachId?: string;
+  coachEmail: string;
+  coachName: string;
+  materialCovered: string;
+  notes: string;
+  submissionId?: string;
+  coachAccounts: CoachAccount[];
+  fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
+  isAdmin: boolean;
+  allowUpdateExistingId?: string;
+}): Promise<AtomicAttendanceProof> {
+  const cleanDate = clampStr(input.sessionDate, 20);
+  const slot: SessionSlot = input.sessionSlot || 'Sore';
+  const targetLevel: ProgramLevel = input.programLevel || input.member.programLevel;
+  const cleanCoachEmail = clampStr((input.coachEmail || '').trim().toLowerCase(), 160);
+  const cleanCoachName = clampStr((input.coachName || '').trim() || 'Pelatih', 80);
+  const cleanCoachId = clampStr(input.coachId || '', 128);
+  const submissionId =
+    clampStr(
+      input.submissionId ||
+        `sub_${input.member.id}_${cleanDate.replace(/[^0-9]/g, '')}_${slot.toLowerCase()}_${targetLevel.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+      128
+    );
+
+  // Refresh coach rates from server if non-admin coach
+  let effectiveFallback = input.fallbackCoachAccount;
+  if (!input.isAdmin && cleanCoachEmail) {
+    const freshCoach = await checkIsCoachAccount(cleanCoachEmail);
+    if (freshCoach) {
+      effectiveFallback = {
+        email: freshCoach.email,
+        name: freshCoach.name,
+        honorRates: freshCoach.honorRates,
+      };
+    }
+  }
+
+  // Strictly read all same-day docs from SERVER (throws if offline/error!)
+  const sameDayDocs = await fetchAllAttendanceDocsForDateStrict(cleanDate, input.isAdmin);
+  const exactKey = makeAttendanceUniqueKey(cleanDate, slot, targetLevel, input.member.id);
+  const coachKey = cleanCoachEmail || cleanCoachName.toLowerCase();
+  const coachDayKey = makeAttendanceCoachDayKey(cleanDate, targetLevel, coachKey, input.member.id);
+
+  // Rule 8: Check duplicate (same student, date, coach, class) on real non-manual records
+  const exactMatches = sameDayDocs.filter(
+    (d) =>
+      !isAdjustmentRow({ id: d.id, ...d.data }) &&
+      makeAttendanceUniqueKey(d.data.sessionDate, d.data.sessionSlot || 'Sore', d.data.programLevel, d.data.memberId) === exactKey
+  );
+  const coachDayMatches = sameDayDocs.filter((d) => {
+    if (isAdjustmentRow({ id: d.id, ...d.data }) || isManualCardRow(d.data)) return false;
+    const dCoach = ((d.data.coachEmail || '').trim().toLowerCase() || (d.data.coachName || '').trim().toLowerCase());
+    return makeAttendanceCoachDayKey(d.data.sessionDate, d.data.programLevel, dCoach, d.data.memberId) === coachDayKey;
+  });
+
+  if (!input.allowUpdateExistingId) {
+    const dupDoc = coachDayMatches.find(
+      (d) => d.data.submissionId !== submissionId && d.data.status === 'Hadir'
+    ) || exactMatches.find(
+      (d) => d.data.submissionId !== submissionId && !isManualCardRow(d.data) && d.data.status === 'Hadir'
+    );
+    if (dupDoc) {
+      const existingAtt: Attendance = { id: dupDoc.id, ...dupDoc.data };
+      throw new DuplicateAttendanceError(
+        `Peringatan: ${input.member.fullName} sudah tercatat ${existingAtt.status} pada ${getDayNameID(cleanDate)}, ${formatDateID(cleanDate)} (Sesi ${existingAtt.sessionSlot || 'Sore'}, Kelas ${existingAtt.programLevel}, Pelatih ${existingAtt.coachName}). Data tidak boleh dobel — silakan edit catatan yang sudah ada jika ingin mengubahnya.`,
+        existingAtt
+      );
+    }
+  }
+
+  // Pick canonical existing doc ONLY when explicitly updating or retrying the same submissionId
+  const retryDoc = sameDayDocs.find((d) => d.data.submissionId === submissionId);
+  const canonicalId =
+    input.allowUpdateExistingId ||
+    retryDoc?.id ||
+    (exactMatches.length > 0 && !isManualCardRow(exactMatches[0].data)
+      ? pickCanonicalAttendanceDoc(exactMatches).id
+      : undefined) ||
+    makeAttendanceDocId(input.member.id, cleanDate, slot, targetLevel);
+
+  const attRef = doc(db, 'attendance', canonicalId);
+  const memberRef = doc(db, 'members', input.member.id);
+
+  // Build baseline present set from SERVER docs for the target honor doc
+  const honorDocId = cleanCoachEmail
+    ? makeHonorDocId(cleanCoachEmail, cleanDate, targetLevel, slot)
+    : '';
+  const honorRef = honorDocId ? doc(db, 'coach_honors', honorDocId) : null;
+
+  const basePresentIds = new Set<string>();
+  const basePresentLevels = new Set<ProgramLevel>();
+  if (honorDocId) {
+    for (const d of sameDayDocs) {
+      if (d.id === canonicalId) continue; // Current doc handled inside tx
+      if (d.data.status !== 'Hadir' || isAdjustmentRow({ id: d.id, ...d.data })) continue;
+      const dEmail = (d.data.coachEmail || '').trim().toLowerCase();
+      if (!dEmail) continue;
+      const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
+      if (makeHonorDocId(dEmail, cleanDate, d.data.programLevel, dSlot) === honorDocId) {
+        const aKey = (d.data.memberId || d.data.memberCode || d.data.memberName || d.id).trim();
+        basePresentIds.add(aKey);
+        basePresentLevels.add(d.data.programLevel);
+      }
+    }
+  }
+
+  // Also detect old honor doc if editing an existing record whose coach/slot changed
+  const prevDoc = sameDayDocs.find((d) => d.id === canonicalId);
+  const oldCoachEmail = (prevDoc?.data.coachEmail || '').trim().toLowerCase();
+  const oldSlot: SessionSlot = prevDoc?.data.sessionSlot || 'Sore';
+  const oldLevel: ProgramLevel = prevDoc?.data.programLevel || targetLevel;
+  const oldHonorDocId =
+    prevDoc && prevDoc.data.status === 'Hadir' && oldCoachEmail
+      ? makeHonorDocId(oldCoachEmail, cleanDate, oldLevel, oldSlot)
+      : '';
+  const shouldUpdateOldHonor = Boolean(oldHonorDocId && oldHonorDocId !== honorDocId);
+  const oldHonorRef = shouldUpdateOldHonor ? doc(db, 'coach_honors', oldHonorDocId) : null;
+  const oldBasePresentIds = new Set<string>();
+  const oldBasePresentLevels = new Set<ProgramLevel>();
+  if (shouldUpdateOldHonor) {
+    for (const d of sameDayDocs) {
+      if (d.id === canonicalId) continue;
+      if (d.data.status !== 'Hadir' || isAdjustmentRow({ id: d.id, ...d.data })) continue;
+      const dEmail = (d.data.coachEmail || '').trim().toLowerCase();
+      if (!dEmail) continue;
+      const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
+      if (makeHonorDocId(dEmail, cleanDate, d.data.programLevel, dSlot) === oldHonorDocId) {
+        const aKey = (d.data.memberId || d.data.memberCode || d.data.memberName || d.id).trim();
+        oldBasePresentIds.add(aKey);
+        oldBasePresentLevels.add(d.data.programLevel);
+      }
+    }
+  }
+
+  // Read student's existing attendance docs from server for legacy-gap-safe count calculation
+  const memberAttDocs = await fetchMemberAttendanceDocsFromServer(input.member.id, input.isAdmin);
+
+  const txResult = await runTransaction(db, async (tx) => {
+    const [attSnap, memberSnap, honorSnap, oldHonorSnap] = await Promise.all([
+      tx.get(attRef),
+      tx.get(memberRef),
+      honorRef ? tx.get(honorRef) : Promise.resolve(null),
+      oldHonorRef ? tx.get(oldHonorRef) : Promise.resolve(null),
+    ]);
+
+    if (!memberSnap.exists()) {
+      throw new Error('Data peserta tidak ditemukan di server.');
+    }
+
+    const memberData = { id: memberSnap.id, ...(memberSnap.data() as Omit<Member, 'id'>) };
+    const existed = attSnap.exists();
+    const existingData = existed ? (attSnap.data() as Omit<Attendance, 'id'>) : null;
+    const wasPresent = existingData?.status === 'Hadir';
+    const isNowPresent = input.status === 'Hadir';
+
+    const quota = Math.max(0, Number(memberData.sessionQuota) || 0);
+    const prevSummary = computeMemberSessionSummary(memberData, memberAttDocs);
+    const delta = quota > 0 ? (isNowPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
+    const nextUsed = quota > 0
+      ? Math.max(0, Math.min(1000, prevSummary.usedCount + delta))
+      : prevSummary.usedCount;
+
+    const sessionNum =
+      quota > 0
+        ? isNowPresent
+          ? delta === 0 && existingData?.sessionNumber
+            ? existingData.sessionNumber
+            : nextUsed
+          : 0
+        : Math.max(0, prevSummary.realCount + (isNowPresent && !wasPresent ? 1 : 0));
+
+    const attPayload = {
+      memberCode: sanitizeMemberCode(memberData.memberCode || input.member.memberCode),
+      memberName: clampStr(memberData.fullName || input.member.fullName, 100),
+      programLevel: targetLevel,
+      sessionNumber: sessionNum,
+      totalSessions: quota,
+      sessionDate: cleanDate,
+      sessionSlot: slot,
+      status: input.status,
+      materialCovered: clampStr(input.materialCovered || existingData?.materialCovered || 'Absensi Harian', 160),
+      coachId: cleanCoachId || clampStr(existingData?.coachId || '', 128),
+      coachName: cleanCoachName,
+      coachEmail: cleanCoachEmail,
+      submissionId,
+      notes: clampStr(input.notes || '', 250),
+      visibility: 'public' as const,
+    };
+
+    if (existed) {
+      tx.update(attRef, attPayload);
+    } else {
+      tx.set(attRef, {
+        memberId: input.member.id,
+        ...attPayload,
+        createdAt: serverTimestamp(),
+      });
+    }
+
+    if (quota > 0 && (delta !== 0 || memberData.sessionUsed !== nextUsed)) {
+      tx.update(memberRef, {
+        sessionUsed: nextUsed,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    // Atomic old honor decrement if coach or slot changed during edit
+    if (oldHonorRef && oldHonorSnap && oldHonorSnap.exists()) {
+      const oldHonorData = oldHonorSnap.data() as Omit<CoachHonor, 'id'>;
+      if (oldHonorData.status !== 'Sudah Dibayar') {
+        const { coachName: oldCanonicalName, rate: oldRate } = resolveCoachRate(
+          oldCoachEmail,
+          oldHonorData.programLevel || oldLevel,
+          input.coachAccounts,
+          effectiveFallback
+        );
+        const oldSpec = buildHonorPayloadFromPresentSet({
+          coachEmail: oldCoachEmail,
+          coachName: oldCanonicalName || oldHonorData.coachName,
+          sessionDate: cleanDate,
+          sessionSlot: oldSlot,
+          level: oldHonorData.programLevel || oldLevel,
+          presentMemberIds: oldBasePresentIds,
+          presentLevels: oldBasePresentLevels,
+          rate: oldRate,
+          existingHonor: oldHonorData,
+        });
+        if (oldSpec.totalHonor > 0) {
+          tx.update(oldHonorRef, {
+            coachName: oldSpec.coachName,
+            classLabel: oldSpec.classLabel,
+            scheme: oldSpec.scheme,
+            presentCount: oldSpec.presentCount,
+            rate: oldSpec.rate,
+            totalHonor: oldSpec.totalHonor,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.delete(oldHonorRef);
+        }
+      }
+    }
+
+    // Atomic Honor write in the EXACT same transaction!
+    let honorAmount = 0;
+    let honorLocked = false;
+    if (honorRef && cleanCoachEmail) {
+      const existingHonor = honorSnap && honorSnap.exists()
+        ? (honorSnap.data() as Omit<CoachHonor, 'id'>)
+        : null;
+
+      if (existingHonor?.status === 'Sudah Dibayar') {
+        honorLocked = true;
+        honorAmount = existingHonor.totalHonor || 0;
+      } else {
+        const finalPresentIds = new Set(basePresentIds);
+        const finalPresentLevels = new Set(basePresentLevels);
+        if (isNowPresent) {
+          finalPresentIds.add(input.member.id.trim());
+          finalPresentLevels.add(targetLevel);
+        }
+        const levelForRate: ProgramLevel = existingHonor ? existingHonor.programLevel : targetLevel;
+        const { coachName: canonicalCoachName, rate } = resolveCoachRate(
+          cleanCoachEmail,
+          levelForRate,
+          input.coachAccounts,
+          effectiveFallback
+        );
+        const spec = buildHonorPayloadFromPresentSet({
+          coachEmail: cleanCoachEmail,
+          coachName: canonicalCoachName || cleanCoachName,
+          sessionDate: cleanDate,
+          sessionSlot: slot,
+          level: targetLevel,
+          presentMemberIds: finalPresentIds,
+          presentLevels: finalPresentLevels,
+          rate,
+          existingHonor,
+        });
+        honorAmount = spec.totalHonor;
+
+        if (spec.totalHonor > 0) {
+          if (!existingHonor) {
+            tx.set(honorRef, {
+              coachEmail: spec.coachEmail,
+              coachName: spec.coachName,
+              sessionDate: spec.sessionDate,
+              sessionSlot: spec.sessionSlot,
+              dayName: spec.dayName,
+              monthKey: spec.monthKey,
+              programLevel: spec.effectiveLevel,
+              classLabel: spec.classLabel,
+              scheme: spec.scheme,
+              presentCount: spec.presentCount,
+              rate: spec.rate,
+              totalHonor: spec.totalHonor,
+              status: 'Belum Dibayar',
+              paidDate: '',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(honorRef, {
+              coachName: spec.coachName,
+              sessionSlot: spec.sessionSlot,
+              classLabel: spec.classLabel,
+              scheme: spec.scheme,
+              presentCount: spec.presentCount,
+              rate: spec.rate,
+              totalHonor: spec.totalHonor,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } else if (existingHonor && wasPresent && !isNowPresent) {
+          // Last present student switched away from Hadir -> remove unpaid empty honor doc atomically
+          tx.delete(honorRef);
+        }
+      }
+    }
+
+    return {
+      sessionUsed: nextUsed,
+      sessionQuota: quota,
+      delta,
+      honorAmount,
+      honorLocked,
+    };
+  });
+
+  // Rule 3 & 9: ALWAYS confirm directly from Firestore SERVER before showing success!
+  const [verifyAtt, verifyMember, verifyHonor] = await Promise.all([
+    getDocFromServer(attRef),
+    getDocFromServer(memberRef),
+    honorRef && txResult.honorAmount > 0 ? getDocFromServer(honorRef) : Promise.resolve(null),
+  ]);
+
+  if (!verifyAtt.exists() || !verifyMember.exists()) {
+    throw new Error('Gagal menyimpan, coba lagi (data belum terkonfirmasi di server).');
+  }
+  if (honorRef && txResult.honorAmount > 0 && (!verifyHonor || !verifyHonor.exists())) {
+    throw new Error('Gagal menyimpan, coba lagi (honor pelatih belum terkonfirmasi di server).');
+  }
+
+  const verifiedMember = verifyMember.data() as Omit<Member, 'id'>;
+  const verifiedHonor = verifyHonor && verifyHonor.exists()
+    ? (verifyHonor.data() as Omit<CoachHonor, 'id'>)
+    : null;
+
+  return {
+    attendanceId: canonicalId,
+    submissionId,
+    memberId: input.member.id,
+    memberName: verifiedMember.fullName || input.member.fullName,
+    programLevel: targetLevel,
+    sessionDate: cleanDate,
+    sessionSlot: slot,
+    status: input.status,
+    sessionUsed: Math.max(0, Number(verifiedMember.sessionUsed) || txResult.sessionUsed),
+    sessionQuota: Math.max(0, Number(verifiedMember.sessionQuota) || txResult.sessionQuota),
+    delta: txResult.delta,
+    coachName: verifiedHonor?.coachName || cleanCoachName,
+    honorAmount: verifiedHonor?.totalHonor ?? txResult.honorAmount,
+    honorDocId,
+    honorLocked: txResult.honorLocked,
+    verifiedFromServer: true,
+  };
+}
+
+/**
+ * Atomically saves daily batch attendance + member quotas + coach honors together in transactions.
+ * - Never writes honor separately after attendance; every chunk transaction updates both.
+ * - Checks Rule 8 duplicates (same student, date, coach, class on another slot) and warns explicitly.
+ * - Verifies all written records directly from the Firestore SERVER before returning success.
+ */
+export async function saveBatchAttendanceAtomic(input: {
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  programLevel: ProgramLevel;
+  entries: {
+    member: Member;
+    status: Attendance['status'];
+    coachId?: string;
+    coachEmail: string;
+    coachName: string;
+    notes: string;
+    existingDocId?: string;
+  }[];
+  allAttendance: Attendance[];
+  coachAccounts: CoachAccount[];
+  fallbackCoachAccount?: { email: string; name: string; honorRates?: Partial<Record<ProgramLevel, number>> };
+  isAdmin: boolean;
+  filterCoachEmail?: string;
+}): Promise<{
+  savedCount: number;
+  presentCount: number;
+  newlyDeductedCount: number;
+  refundedCount: number;
+  syncedHonors: number;
+  lockedHonors: number;
+  duplicateWarnings: string[];
+  proofs: AtomicAttendanceProof[];
+  verifiedFromServer: true;
+}> {
+  const cleanDate = clampStr(input.sessionDate, 20);
+  const slot: SessionSlot = input.sessionSlot || 'Sore';
+  const targetLevel: ProgramLevel = input.programLevel;
+
+  // Deduplicate input entries strictly by unique key (date + slot + class + memberId)
+  const dedupedEntryMap = new Map<string, (typeof input.entries)[number]>();
+  for (const entry of input.entries) {
+    if (!entry.member?.id) continue;
+    dedupedEntryMap.set(makeAttendanceUniqueKey(cleanDate, slot, targetLevel, entry.member.id), entry);
+  }
+  const uniqueEntries = Array.from(dedupedEntryMap.values());
+
+  // Refresh coach rates from server if non-admin coach
+  let effectiveFallback = input.fallbackCoachAccount;
+  if (!input.isAdmin && input.filterCoachEmail) {
+    const freshCoach = await checkIsCoachAccount(input.filterCoachEmail);
+    if (freshCoach) {
+      effectiveFallback = {
+        email: freshCoach.email,
+        name: freshCoach.name,
+        honorRates: freshCoach.honorRates,
+      };
+    }
+  }
+
+  // Strictly fetch live same-day docs from SERVER (throws if offline!)
+  const serverSameDayDocs = await fetchAllAttendanceDocsForDateStrict(cleanDate, input.isAdmin);
+  const duplicateWarnings: string[] = [];
+
+  // Running present sets by honorDocId seeded from real server docs
+  const runningPresentByHonor = new Map<
+    string,
+    { coachEmail: string; coachName: string; memberIds: Set<string>; levels: Set<ProgramLevel> }
+  >();
+  for (const d of serverSameDayDocs) {
+    if (d.data.status !== 'Hadir' || isAdjustmentRow({ id: d.id, ...d.data })) continue;
+    const dEmail = (d.data.coachEmail || '').trim().toLowerCase();
+    if (!dEmail) continue;
+    const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
+    const hId = makeHonorDocId(dEmail, cleanDate, d.data.programLevel, dSlot);
+    const bucket = runningPresentByHonor.get(hId) || {
+      coachEmail: dEmail,
+      coachName: d.data.coachName || 'Pelatih',
+      memberIds: new Set<string>(),
+      levels: new Set<ProgramLevel>(),
+    };
+    bucket.memberIds.add((d.data.memberId || d.data.memberCode || d.data.memberName || d.id).trim());
+    bucket.levels.add(d.data.programLevel);
+    runningPresentByHonor.set(hId, bucket);
+  }
+
+  // Filter out entries that conflict with another slot on the SAME (student, date, coach, class)
+  const existingExactByMember = new Map<string, { id: string; data: Omit<Attendance, 'id'> }>();
+  const toProcess: typeof uniqueEntries = [];
+  for (const entry of uniqueEntries) {
+    const exactKey = makeAttendanceUniqueKey(cleanDate, slot, targetLevel, entry.member.id);
+    const exactMatches = serverSameDayDocs.filter(
+      (d) =>
+        !isAdjustmentRow({ id: d.id, ...d.data }) &&
+        makeAttendanceUniqueKey(d.data.sessionDate, d.data.sessionSlot || 'Sore', d.data.programLevel, d.data.memberId) === exactKey
+    );
+    const existingExact = exactMatches.length > 0 ? pickCanonicalAttendanceDoc(exactMatches) : undefined;
+    if (existingExact && !isManualCardRow(existingExact.data)) {
+      existingExactByMember.set(entry.member.id, existingExact);
+    }
+
+    // Rule 8 check when marking Hadir for a NEW slot when already Hadir on another slot with same coach+class+date
+    if (entry.status === 'Hadir' && !existingExact) {
+      const coachKey = (entry.coachEmail || entry.coachName || '').trim().toLowerCase();
+      const cdKey = makeAttendanceCoachDayKey(cleanDate, targetLevel, coachKey, entry.member.id);
+      const conflictOtherSlot = serverSameDayDocs.find((d) => {
+        if (isAdjustmentRow({ id: d.id, ...d.data }) || isManualCardRow(d.data)) return false;
+        if (d.data.status !== 'Hadir') return false;
+        const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
+        if (dSlot === slot) return false;
+        const dCoach = ((d.data.coachEmail || '').trim().toLowerCase() || (d.data.coachName || '').trim().toLowerCase());
+        return makeAttendanceCoachDayKey(d.data.sessionDate, d.data.programLevel, dCoach, d.data.memberId) === cdKey;
+      });
+      if (conflictOtherSlot) {
+        duplicateWarnings.push(
+          `${entry.member.fullName} dilewati karena sudah tercatat Hadir oleh ${conflictOtherSlot.data.coachName} pada Sesi ${conflictOtherSlot.data.sessionSlot || 'Sore'} (${formatDateID(cleanDate)}, ${targetLevel}).`
+        );
+        continue;
+      }
+    }
+
+    // Skip untouched non-existent Alfa entries so we don't spam empty Alfa rows for every absent child
+    if (!existingExact && entry.status === 'Alfa' && !entry.notes.trim()) {
+      continue;
+    }
+
+    toProcess.push(entry);
+  }
+
+  let newlyDeductedCount = 0;
+  let refundedCount = 0;
+  let syncedHonors = 0;
+  let lockedHonors = 0;
+  const affectedHonorIds = new Set<string>();
+  const proofs: AtomicAttendanceProof[] = [];
+
+  // Run one atomic transaction per entry (or tiny chunk of same honorDocId) — safest across all Firestore rules limits
+  // while guaranteeing ZERO partial write between attendance, member quota, and coach honor!
+  for (const entry of toProcess) {
+    const existingExact = existingExactByMember.get(entry.member.id);
+    const attId =
+      existingExact?.id ||
+      entry.existingDocId ||
+      makeAttendanceDocId(entry.member.id, cleanDate, slot, targetLevel);
+    const submissionId = `sub_${entry.member.id}_${cleanDate.replace(/[^0-9]/g, '')}_${slot.toLowerCase()}_${targetLevel.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`.slice(0, 128);
+    const cleanCoachEmail = clampStr((entry.coachEmail || '').trim().toLowerCase(), 160);
+    const cleanCoachName = clampStr((entry.coachName || '').trim() || 'Pelatih', 80);
+    const cleanCoachId = clampStr(entry.coachId || existingExact?.data.coachId || '', 128);
+
+    const newHonorId = cleanCoachEmail
+      ? makeHonorDocId(cleanCoachEmail, cleanDate, targetLevel, slot)
+      : '';
+    const oldCoachEmail = (existingExact?.data.coachEmail || '').trim().toLowerCase();
+    const oldHonorId = oldCoachEmail
+      ? makeHonorDocId(oldCoachEmail, cleanDate, existingExact!.data.programLevel, existingExact!.data.sessionSlot || 'Sore')
+      : '';
+
+    const attRef = doc(db, 'attendance', attId);
+    const memberRef = doc(db, 'members', entry.member.id);
+    const newHonorRef = newHonorId ? doc(db, 'coach_honors', newHonorId) : null;
+    const oldHonorRef = oldHonorId && oldHonorId !== newHonorId ? doc(db, 'coach_honors', oldHonorId) : null;
+
+    const memberAllAtt = input.allAttendance.filter((a) => a.memberId === entry.member.id);
+
+    // Update running sets optimistically only inside tx copy; commit after tx succeeds
+    const txRes = await runTransaction(db, async (tx) => {
+      const [attSnap, memberSnap, newHonorSnap, oldHonorSnap] = await Promise.all([
+        tx.get(attRef),
+        tx.get(memberRef),
+        newHonorRef ? tx.get(newHonorRef) : Promise.resolve(null),
+        oldHonorRef ? tx.get(oldHonorRef) : Promise.resolve(null),
+      ]);
+
+      if (!memberSnap.exists()) {
+        throw new Error(`Data siswa ${entry.member.fullName} tidak ditemukan di server.`);
+      }
+
+      const memberData = { id: memberSnap.id, ...(memberSnap.data() as Omit<Member, 'id'>) };
+      const existed = attSnap.exists();
+      const existingData = existed ? (attSnap.data() as Omit<Attendance, 'id'>) : null;
+      const wasPresent = existingData?.status === 'Hadir';
+      const isNowPresent = entry.status === 'Hadir';
+      const quota = Math.max(0, Number(memberData.sessionQuota) || 0);
+      const prevSummary = computeMemberSessionSummary(memberData, memberAllAtt);
+      const delta = quota > 0 ? (isNowPresent ? 1 : 0) - (wasPresent ? 1 : 0) : 0;
+      const nextUsed = quota > 0
+        ? Math.max(0, Math.min(1000, prevSummary.usedCount + delta))
+        : prevSummary.usedCount;
+
+      const sessionNum =
+        quota > 0
+          ? isNowPresent
+            ? delta === 0 && existingData?.sessionNumber
+              ? existingData.sessionNumber
+              : nextUsed
+            : 0
+          : 0;
+
+      const payload = {
+        memberCode: sanitizeMemberCode(memberData.memberCode || entry.member.memberCode),
+        memberName: clampStr(memberData.fullName || entry.member.fullName, 100),
+        programLevel: targetLevel,
+        sessionNumber: sessionNum,
+        totalSessions: quota,
+        sessionDate: cleanDate,
+        sessionSlot: slot,
+        status: entry.status,
+        materialCovered: existingData?.materialCovered || 'Absensi Harian',
+        coachId: cleanCoachId,
+        coachName: cleanCoachName,
+        coachEmail: cleanCoachEmail,
+        submissionId,
+        notes: clampStr(entry.notes || '', 250),
+        visibility: 'public' as const,
+      };
+
+      if (existed) {
+        tx.update(attRef, payload);
+      } else {
+        tx.set(attRef, {
+          memberId: entry.member.id,
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      if (quota > 0 && (delta !== 0 || memberData.sessionUsed !== nextUsed)) {
+        tx.update(memberRef, {
+          sessionUsed: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      // Atomic honor update for target coach
+      let honorAmount = 0;
+      let honorLocked = false;
+      let honorUpdated = false;
+      if (newHonorRef && cleanCoachEmail) {
+        const existingHonor = newHonorSnap && newHonorSnap.exists()
+          ? (newHonorSnap.data() as Omit<CoachHonor, 'id'>)
+          : null;
+        if (existingHonor?.status === 'Sudah Dibayar') {
+          honorLocked = true;
+          honorAmount = existingHonor.totalHonor || 0;
+        } else {
+          const prevBucket = runningPresentByHonor.get(newHonorId);
+          const nextIds = new Set(prevBucket ? prevBucket.memberIds : []);
+          const nextLevels = new Set(prevBucket ? prevBucket.levels : []);
+          if (isNowPresent) {
+            nextIds.add(entry.member.id.trim());
+            nextLevels.add(targetLevel);
+          } else {
+            nextIds.delete(entry.member.id.trim());
+          }
+          const levelForRate = existingHonor ? existingHonor.programLevel : targetLevel;
+          const { coachName: canonicalCoachName, rate } = resolveCoachRate(
+            cleanCoachEmail,
+            levelForRate,
+            input.coachAccounts,
+            effectiveFallback
+          );
+          const spec = buildHonorPayloadFromPresentSet({
+            coachEmail: cleanCoachEmail,
+            coachName: canonicalCoachName || cleanCoachName,
+            sessionDate: cleanDate,
+            sessionSlot: slot,
+            level: targetLevel,
+            presentMemberIds: nextIds,
+            presentLevels: nextLevels,
+            rate,
+            existingHonor,
+          });
+          honorAmount = spec.totalHonor;
+
+          if (spec.totalHonor > 0) {
+            if (!existingHonor) {
+              tx.set(newHonorRef, {
+                coachEmail: spec.coachEmail,
+                coachName: spec.coachName,
+                sessionDate: spec.sessionDate,
+                sessionSlot: spec.sessionSlot,
+                dayName: spec.dayName,
+                monthKey: spec.monthKey,
+                programLevel: spec.effectiveLevel,
+                classLabel: spec.classLabel,
+                scheme: spec.scheme,
+                presentCount: spec.presentCount,
+                rate: spec.rate,
+                totalHonor: spec.totalHonor,
+                status: 'Belum Dibayar',
+                paidDate: '',
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              honorUpdated = true;
+            } else if (
+              existingHonor.presentCount !== spec.presentCount ||
+              existingHonor.totalHonor !== spec.totalHonor ||
+              existingHonor.coachName !== spec.coachName ||
+              existingHonor.classLabel !== spec.classLabel
+            ) {
+              tx.update(newHonorRef, {
+                coachName: spec.coachName,
+                sessionSlot: spec.sessionSlot,
+                classLabel: spec.classLabel,
+                scheme: spec.scheme,
+                presentCount: spec.presentCount,
+                rate: spec.rate,
+                totalHonor: spec.totalHonor,
+                updatedAt: serverTimestamp(),
+              });
+              honorUpdated = true;
+            }
+          }
+        }
+      }
+
+      // If coach changed on existing unpaid record, decrement old honor doc atomically too
+      if (oldHonorRef && oldHonorSnap && oldHonorSnap.exists()) {
+        const oldHonor = oldHonorSnap.data() as Omit<CoachHonor, 'id'>;
+        if (oldHonor.status === 'Belum Dibayar') {
+          const oldBucket = runningPresentByHonor.get(oldHonorId);
+          const remainingIds = new Set(oldBucket ? oldBucket.memberIds : []);
+          remainingIds.delete(entry.member.id.trim());
+          const remainingLevels = new Set(oldBucket ? oldBucket.levels : []);
+          const { coachName: oldCName, rate: oldRate } = resolveCoachRate(
+            oldCoachEmail,
+            oldHonor.programLevel,
+            input.coachAccounts,
+            effectiveFallback
+          );
+          const oldSpec = buildHonorPayloadFromPresentSet({
+            coachEmail: oldCoachEmail,
+            coachName: oldCName,
+            sessionDate: cleanDate,
+            sessionSlot: existingExact!.data.sessionSlot || 'Sore',
+            level: oldHonor.programLevel,
+            presentMemberIds: remainingIds,
+            presentLevels: remainingLevels,
+            rate: oldRate,
+            existingHonor: oldHonor,
+          });
+          if (oldSpec.totalHonor > 0) {
+            tx.update(oldHonorRef, {
+              presentCount: oldSpec.presentCount,
+              totalHonor: oldSpec.totalHonor,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
+
+      return {
+        sessionUsed: nextUsed,
+        sessionQuota: quota,
+        delta,
+        honorAmount,
+        honorLocked,
+        honorUpdated,
+      };
+    });
+
+    // Update running map after commit succeeds
+    if (newHonorId) {
+      const bucket = runningPresentByHonor.get(newHonorId) || {
+        coachEmail: cleanCoachEmail,
+        coachName: cleanCoachName,
+        memberIds: new Set<string>(),
+        levels: new Set<ProgramLevel>(),
+      };
+      if (entry.status === 'Hadir') {
+        bucket.memberIds.add(entry.member.id.trim());
+        bucket.levels.add(targetLevel);
+      } else {
+        bucket.memberIds.delete(entry.member.id.trim());
+      }
+      runningPresentByHonor.set(newHonorId, bucket);
+      affectedHonorIds.add(newHonorId);
+    }
+    if (oldHonorId && oldHonorId !== newHonorId) {
+      const oldBucket = runningPresentByHonor.get(oldHonorId);
+      if (oldBucket) {
+        oldBucket.memberIds.delete(entry.member.id.trim());
+      }
+    }
+
+    if (txRes.delta > 0) newlyDeductedCount += 1;
+    if (txRes.delta < 0) refundedCount += 1;
+    if (txRes.honorUpdated) syncedHonors += 1;
+    if (txRes.honorLocked) lockedHonors += 1;
+
+    proofs.push({
+      attendanceId: attId,
+      submissionId,
+      memberId: entry.member.id,
+      memberName: entry.member.fullName,
+      programLevel: targetLevel,
+      sessionDate: cleanDate,
+      sessionSlot: slot,
+      status: entry.status,
+      sessionUsed: txRes.sessionUsed,
+      sessionQuota: txRes.sessionQuota,
+      delta: txRes.delta,
+      coachName: cleanCoachName,
+      honorAmount: txRes.honorAmount,
+      honorDocId: newHonorId,
+      honorLocked: txRes.honorLocked,
+      verifiedFromServer: true,
+    });
+  }
+
+  // Rule 3 & 9: Server read-back confirmation for every saved doc & affected honor doc
+  for (const p of proofs) {
+    const [attCheck, memberCheck] = await Promise.all([
+      getDocFromServer(doc(db, 'attendance', p.attendanceId)),
+      getDocFromServer(doc(db, 'members', p.memberId)),
+    ]);
+    if (!attCheck.exists() || !memberCheck.exists()) {
+      throw new Error(`Gagal menyimpan, coba lagi (data ${p.memberName} belum terkonfirmasi di server).`);
+    }
+    const vm = memberCheck.data() as Omit<Member, 'id'>;
+    p.sessionUsed = Math.max(0, Number(vm.sessionUsed) || p.sessionUsed);
+    p.sessionQuota = Math.max(0, Number(vm.sessionQuota) || p.sessionQuota);
+  }
+  for (const hId of affectedHonorIds) {
+    const bucket = runningPresentByHonor.get(hId);
+    if (bucket && bucket.memberIds.size > 0) {
+      const hCheck = await getDocFromServer(doc(db, 'coach_honors', hId));
+      if (!hCheck.exists()) {
+        throw new Error('Gagal menyimpan, coba lagi (honor pelatih belum terkonfirmasi di server).');
+      }
+      const hData = hCheck.data() as Omit<CoachHonor, 'id'>;
+      for (const p of proofs) {
+        if (p.honorDocId === hId) {
+          p.honorAmount = hData.totalHonor;
+          p.coachName = hData.coachName;
+        }
+      }
+    }
+  }
+
+  return {
+    savedCount: proofs.length,
+    presentCount: proofs.filter((p) => p.status === 'Hadir').length,
+    newlyDeductedCount,
+    refundedCount,
+    syncedHonors,
+    lockedHonors,
+    duplicateWarnings,
+    proofs,
+    verifiedFromServer: true,
+  };
+}
+
+/**
+ * Admin-only explicit action: materialize missing adjustment rows as permanent editable Firestore docs
+ * labeled "Input manual, detail belum dilengkapi".
+ * - NEVER changes members.sessionUsed or members.sessionQuota.
+ * - NEVER adds or changes coach_honors (coachEmail is '').
+ */
+export async function materializeAdjustmentRowsForMember(params: {
+  member: Member;
+  existingAttendance: Attendance[];
+  missingCount: number;
+}): Promise<number> {
+  const { member, existingAttendance, missingCount } = params;
+  const count = Math.max(0, Math.min(200, Math.round(missingCount)));
+  if (count === 0) return 0;
+
+  const existingIds = new Set(existingAttendance.map((a) => a.id));
+  const placeholderDate = clampStr(
+    member.packageRenewedDate || member.joinDate || new Date().toISOString().slice(0, 10),
+    20
+  );
+
+  let nextIdx = 1;
+  let created = 0;
+  const batch = writeBatch(db);
+  while (created < count && nextIdx <= 500) {
+    const docId = makeAdjustmentDocId(member.id, nextIdx);
+    nextIdx += 1;
+    if (existingIds.has(docId)) continue;
+    const ref = doc(db, 'attendance', docId);
+    batch.set(ref, {
+      memberId: member.id,
+      memberCode: sanitizeMemberCode(member.memberCode),
+      memberName: clampStr(member.fullName, 100),
+      programLevel: member.programLevel,
+      sessionNumber: 0,
+      totalSessions: Math.max(0, Number(member.sessionQuota) || 0),
+      sessionDate: placeholderDate,
+      sessionSlot: 'Sore',
+      status: 'Hadir',
+      materialCovered: ADJUSTMENT_MARKER,
+      coachId: '',
+      coachName: 'Belum dilengkapi',
+      coachEmail: '',
+      submissionId: docId,
+      notes: ADJUSTMENT_MARKER,
+      visibility: 'public' as const,
+      createdAt: serverTimestamp(),
+    });
+    created += 1;
+  }
+
+  if (created > 0) {
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `adjustment_rows_${member.id}`);
+    }
+  }
+  return created;
+}
+
+/**
+ * Admin-only action: link an orphan legacy coach_honors doc to an existing student's adjustment row
+ * (WITHOUT incrementing student meeting count and WITHOUT adding/changing coach honor).
+ */
+export async function linkOrphanHonorToAdjustmentRow(input: {
+  honor: CoachHonor;
+  member: Member;
+  existingAdjustmentRow?: Attendance | null;
+  notes?: string;
+}): Promise<string> {
+  const { honor, member, existingAdjustmentRow } = input;
+  const slot: SessionSlot = honor.sessionSlot || 'Sore';
+  const noteText = clampStr(
+    (input.notes || '').trim() || `Dicocokkan dari honor lama ${honor.coachName} (${formatDateID(honor.sessionDate)})`,
+    250
+  );
+
+  if (existingAdjustmentRow) {
+    const attRef = doc(db, 'attendance', existingAdjustmentRow.id);
+    try {
+      await updateDoc(attRef, {
+        programLevel: honor.programLevel,
+        sessionDate: honor.sessionDate,
+        sessionSlot: slot,
+        status: 'Hadir',
+        materialCovered: MATCHED_HONOR_MARKER,
+        coachName: clampStr(honor.coachName, 80),
+        coachEmail: clampStr((honor.coachEmail || '').toLowerCase(), 160),
+        notes: noteText,
+      });
+      const check = await getDocFromServer(attRef);
+      if (!check.exists()) throw new Error('Gagal memverifikasi pencocokan di server.');
+      return existingAdjustmentRow.id;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `attendance/${existingAdjustmentRow.id}`);
+    }
+  }
+
+  const attId = makeAttendanceDocId(member.id, honor.sessionDate, slot, honor.programLevel);
+  const attRef = doc(db, 'attendance', attId);
+  try {
+    const snap = await getDocFromServer(attRef);
+    if (snap.exists()) {
+      await updateDoc(attRef, {
+        programLevel: honor.programLevel,
+        sessionDate: honor.sessionDate,
+        sessionSlot: slot,
+        status: 'Hadir',
+        materialCovered: MATCHED_HONOR_MARKER,
+        coachName: clampStr(honor.coachName, 80),
+        coachEmail: clampStr((honor.coachEmail || '').toLowerCase(), 160),
+        notes: noteText,
+      });
+    } else {
+      await setDoc(attRef, {
+        memberId: member.id,
+        memberCode: sanitizeMemberCode(member.memberCode),
+        memberName: clampStr(member.fullName, 100),
+        programLevel: honor.programLevel,
+        sessionNumber: 0,
+        totalSessions: Math.max(0, Number(member.sessionQuota) || 0),
+        sessionDate: honor.sessionDate,
+        sessionSlot: slot,
+        status: 'Hadir',
+        materialCovered: MATCHED_HONOR_MARKER,
+        coachId: '',
+        coachName: clampStr(honor.coachName, 80),
+        coachEmail: clampStr((honor.coachEmail || '').toLowerCase(), 160),
+        submissionId: attId,
+        notes: noteText,
+        visibility: 'public' as const,
+        createdAt: serverTimestamp(),
+      });
+    }
+    const check = await getDocFromServer(attRef);
+    if (!check.exists()) throw new Error('Gagal memverifikasi pencocokan di server.');
+    return attId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `attendance/${attId}`);
+  }
+}
+
+// ============================================================================
+// BACKUP & RESTORE (Admin-Only JSON Snapshot)
+// ============================================================================
+
+export interface AttendanceBackupPayload {
+  version: 1;
+  exportedAt: string;
+  counts: {
+    members: number;
+    attendance: number;
+    coach_honors: number;
+    coach_accounts: number;
+  };
+  data: {
+    members: { id: string; data: Record<string, unknown> }[];
+    attendance: { id: string; data: Record<string, unknown> }[];
+    coach_honors: { id: string; data: Record<string, unknown> }[];
+    coach_accounts: { id: string; data: Record<string, unknown> }[];
+  };
+}
+
+function stripTimestampsForJson(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v && typeof v === 'object' && 'toDate' in v && typeof (v as { toDate?: () => Date }).toDate === 'function') {
+      out[k] = { __ts: (v as { toDate: () => Date }).toDate().toISOString() };
+    } else {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export async function exportAttendanceBackupJson(): Promise<AttendanceBackupPayload> {
+  const [membersSnap, attendanceDocs, honorDocs, coachAccDocs] = await Promise.all([
+    paginateDocsFromServer<Record<string, unknown>>((cursor) =>
+      cursor
+        ? query(collection(db, 'members'), startAfter(cursor), limit(500))
+        : query(collection(db, 'members'), limit(500))
+    ),
+    paginateDocsFromServer<Record<string, unknown>>((cursor) =>
+      cursor
+        ? query(collection(db, 'attendance'), startAfter(cursor), limit(500))
+        : query(collection(db, 'attendance'), limit(500))
+    ),
+    paginateDocsFromServer<Record<string, unknown>>((cursor) =>
+      cursor
+        ? query(collection(db, 'coach_honors'), startAfter(cursor), limit(500))
+        : query(collection(db, 'coach_honors'), limit(500))
+    ),
+    paginateDocsFromServer<Record<string, unknown>>((cursor) =>
+      cursor
+        ? query(collection(db, 'coach_accounts'), startAfter(cursor), limit(500))
+        : query(collection(db, 'coach_accounts'), limit(500))
+    ),
+  ]);
+
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    counts: {
+      members: membersSnap.length,
+      attendance: attendanceDocs.length,
+      coach_honors: honorDocs.length,
+      coach_accounts: coachAccDocs.length,
+    },
+    data: {
+      members: membersSnap.map((d) => ({ id: d.id, data: stripTimestampsForJson(d.data) })),
+      attendance: attendanceDocs.map((d) => ({ id: d.id, data: stripTimestampsForJson(d.data) })),
+      coach_honors: honorDocs.map((d) => ({ id: d.id, data: stripTimestampsForJson(d.data) })),
+      coach_accounts: coachAccDocs.map((d) => ({ id: d.id, data: stripTimestampsForJson(d.data) })),
+    },
+  };
+}
+
+export async function restoreAttendanceBackupJson(
+  payload: AttendanceBackupPayload
+): Promise<{ members: number; attendance: number; coach_honors: number }> {
+  if (!payload || payload.version !== 1 || !payload.data) {
+    throw new Error('Format file cadangan tidak valid.');
+  }
+
+  const restoreCollection = async (
+    colName: 'members' | 'attendance' | 'coach_honors',
+    rows: { id: string; data: Record<string, unknown> }[]
+  ): Promise<number> => {
+    let restored = 0;
+    const CHUNK = 200;
+    for (let i = 0; i < rows.length; i += CHUNK) {
+      const slice = rows.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const row of slice) {
+        if (!row.id || !row.data) continue;
+        const clean: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row.data)) {
+          if (v && typeof v === 'object' && '__ts' in v) {
+            // Firestore rules validate `createdAt == request.time` / `updatedAt == request.time` on set/update
+            clean[k] = serverTimestamp();
+          } else {
+            clean[k] = v;
+          }
+        }
+        if (colName === 'members' || colName === 'coach_honors') {
+          clean.updatedAt = serverTimestamp();
+        }
+        batch.set(doc(db, colName, row.id), clean, { merge: false });
+        restored += 1;
+      }
+      await batch.commit();
+    }
+    return restored;
+  };
+
+  const m = await restoreCollection('members', payload.data.members || []);
+  const a = await restoreCollection('attendance', payload.data.attendance || []);
+  const h = await restoreCollection('coach_honors', payload.data.coach_honors || []);
+  return { members: m, attendance: a, coach_honors: h };
+}
+
 

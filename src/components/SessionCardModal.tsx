@@ -22,6 +22,7 @@ import {
 import {
   fetchMemberPrivateContact,
   formatFriendlyError,
+  materializeAdjustmentRowsForMember,
   saveManualSessionCardEntry,
 } from '../services/clubService';
 import {
@@ -57,6 +58,7 @@ export function SessionCardModal({
   const [downloading, setDownloading] = useState(false);
   const [downloadMsg, setDownloadMsg] = useState<string | null>(null);
   const [downloadErr, setDownloadErr] = useState<string | null>(null);
+  const [materializing, setMaterializing] = useState(false);
 
   // Admin-only inline row edit state
   const [editingRow, setEditingRow] = useState<SessionCardRow | null>(null);
@@ -90,7 +92,10 @@ export function SessionCardModal({
     setPhone(cached);
 
     // Read-only fetch of parent WA phone for Admin when session is exhausted and not cached yet
-    if (!isCoachOnly && !cached && member.sessionQuota > 0 && member.sessionUsed >= member.sessionQuota) {
+    const exhaustedNow =
+      member.sessionQuota > 0 &&
+      (cardData ? cardData.isExhausted : member.sessionUsed >= member.sessionQuota);
+    if (!isCoachOnly && !cached && exhaustedNow) {
       setLoadingPhone(true);
       fetchMemberPrivateContact(member.id)
         .then((contact) => {
@@ -112,19 +117,60 @@ export function SessionCardModal({
 
   if (!member || !cardData) return null;
 
-  const { rows, totalQuota, usedCount, remaining, isExhausted, otherStatusLogs } = cardData;
+  const {
+    rows,
+    totalQuota,
+    usedCount,
+    remaining,
+    isExhausted,
+    virtualAdjustmentCount,
+    otherStatusLogs,
+    hiddenBeforeRenewalLogs,
+  } = cardData;
   const waPayload = buildSessionCardWaPayload(phone, member, rows, totalQuota);
 
   const openEditRow = (row: SessionCardRow) => {
     if (isCoachOnly) return;
     setEditingRow(row);
-    setEditDate(row.attendance?.sessionDate || new Date().toISOString().slice(0, 10));
+    const defaultDate =
+      row.attendance && !row.isAdjustment && row.attendance.sessionDate
+        ? row.attendance.sessionDate
+        : new Date().toISOString().slice(0, 10);
+    setEditDate(defaultDate);
     setEditSlot((row.attendance?.sessionSlot as SessionSlot) || 'Sore');
-    setEditCoachName(row.attendance?.coachName || member.coachName || coaches[0]?.name || '');
+    setEditCoachName(
+      row.isAdjustment
+        ? member.coachName || coaches[0]?.name || ''
+        : row.attendance?.coachName || member.coachName || coaches[0]?.name || ''
+    );
     setEditStatus(row.attendance?.status || 'Hadir');
-    setEditNotes(row.attendance?.notes || '');
+    setEditNotes(row.isAdjustment ? '' : row.attendance?.notes || '');
     setEditMsg(null);
     setEditErr(null);
+  };
+
+  const handleMaterializeAdjustments = async () => {
+    if (isCoachOnly || virtualAdjustmentCount <= 0 || materializing) return;
+    setMaterializing(true);
+    setEditMsg(null);
+    setEditErr(null);
+    try {
+      const created = await materializeAdjustmentRowsForMember({
+        member,
+        existingAttendance: attendance,
+        missingCount: virtualAdjustmentCount,
+      });
+      setEditMsg(
+        `${created} baris penyesuaian tersimpan sebagai "Input manual, detail belum dilengkapi". Kuota dan honor tidak berubah.`
+      );
+      if (onSaved) {
+        await onSaved();
+      }
+    } catch (err) {
+      setEditErr(`Gagal menyimpan, coba lagi. (${formatFriendlyError(err, 'Gagal menyimpan baris penyesuaian')})`);
+    } finally {
+      setMaterializing(false);
+    }
   };
 
   const handleSaveRow = async (e: React.FormEvent) => {
@@ -150,13 +196,13 @@ export function SessionCardModal({
       });
       setEditingRow(null);
       setEditMsg(
-        'Catatan pertemuan disimpan tanpa mengubah kuota siswa atau honor pelatih. Baris otomatis diurutkan dari tanggal paling lama.'
+        'Catatan pertemuan tersimpan & terkonfirmasi server tanpa mengubah kuota siswa atau honor pelatih. Baris otomatis diurutkan dari tanggal paling lama.'
       );
       if (onSaved) {
         await onSaved();
       }
     } catch (err) {
-      setEditErr(formatFriendlyError(err, 'Gagal menyimpan catatan pertemuan'));
+      setEditErr(`Gagal menyimpan, coba lagi. (${formatFriendlyError(err, 'Gagal menyimpan catatan pertemuan')})`);
     } finally {
       setSavingRow(false);
     }
@@ -240,21 +286,41 @@ export function SessionCardModal({
                       className={`${
                         isEditingThis
                           ? 'bg-sky-50'
-                          : idx % 2 === 0
-                            ? 'bg-white'
-                            : 'bg-[#F2F7FC]'
+                          : row.isAdjustment
+                            ? 'bg-amber-50/70'
+                            : idx % 2 === 0
+                              ? 'bg-white'
+                              : 'bg-[#F2F7FC]'
                       } border-t border-slate-200`}
                     >
                       <td className="py-2.5 px-2.5 text-center font-bold text-slate-900 tabular-nums border-r border-slate-100">
                         {row.number}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
+                      <td
+                        className={`py-2.5 px-3 whitespace-nowrap border-r border-slate-100 ${
+                          row.isAdjustment
+                            ? 'italic text-amber-800'
+                            : 'text-slate-800 font-medium'
+                        }`}
+                      >
                         {row.dayDateText}
                       </td>
-                      <td className="py-2.5 px-2.5 text-center text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
+                      <td
+                        className={`py-2.5 px-2.5 text-center whitespace-nowrap border-r border-slate-100 ${
+                          row.isAdjustment
+                            ? 'italic text-amber-700'
+                            : 'text-slate-800 font-medium'
+                        }`}
+                      >
                         {row.slotText}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-800 font-medium whitespace-nowrap border-r border-slate-100">
+                      <td
+                        className={`py-2.5 px-3 whitespace-nowrap border-r border-slate-100 ${
+                          row.isAdjustment
+                            ? 'italic text-amber-800'
+                            : 'text-slate-800 font-medium'
+                        }`}
+                      >
                         {row.coachText}
                       </td>
                       <td className="py-2.5 px-3 text-center whitespace-nowrap border-r border-slate-100">
@@ -279,7 +345,11 @@ export function SessionCardModal({
                           </span>
                         ) : null}
                       </td>
-                      <td className="py-2.5 px-3 text-slate-600 text-xs border-r border-slate-100">
+                      <td
+                        className={`py-2.5 px-3 text-xs border-r border-slate-100 ${
+                          row.isAdjustment ? 'text-amber-900 font-medium' : 'text-slate-600'
+                        }`}
+                      >
                         {row.notesText}
                       </td>
                       {!isCoachOnly && (
@@ -288,9 +358,11 @@ export function SessionCardModal({
                             type="button"
                             onClick={() => openEditRow(row)}
                             title={
-                              row.attendance
-                                ? `Edit catatan pertemuan ${row.number}`
-                                : `Isi manual baris pertemuan ${row.number}`
+                              row.isAdjustment
+                                ? `Lengkapi detail pertemuan ${row.number}`
+                                : row.attendance
+                                  ? `Edit catatan pertemuan ${row.number}`
+                                  : `Isi manual baris pertemuan ${row.number}`
                             }
                             aria-label={`Edit catatan baris ${row.number}`}
                             className="inline-flex items-center justify-center p-1.5 rounded-md text-slate-500 hover:text-sky-700 hover:bg-sky-100 transition-colors cursor-pointer"
@@ -331,6 +403,28 @@ export function SessionCardModal({
                 .map((l) => `${formatShortDayDateID(l.sessionDate)} (${l.status === 'Alfa' ? 'Alpa' : l.status})`)
                 .join(', ')}
             </p>
+          )}
+
+          {hiddenBeforeRenewalLogs.length > 0 && member.packageRenewedDate && (
+            <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900">
+              Terdapat <strong>{hiddenBeforeRenewalLogs.length}</strong> catatan hadir lama sebelum tanggal perpanjangan paket ({formatShortDayDateID(member.packageRenewedDate)}). Data tetap tersimpan aman di server dan tidak dihapus.
+            </div>
+          )}
+
+          {!isCoachOnly && virtualAdjustmentCount > 0 && (
+            <div className="p-3 bg-amber-50/80 border border-amber-200 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <p className="text-xs text-amber-950">
+                Ada <strong>{virtualAdjustmentCount}</strong> pertemuan lama tanpa detail tanggal/coach. Anda bisa langsung klik ikon pensil pada baris kuning, atau simpan sebagai baris penyesuaian dulu tanpa mengubah kuota/honor.
+              </p>
+              <button
+                type="button"
+                disabled={materializing}
+                onClick={handleMaterializeAdjustments}
+                className={`${secondaryBtnClass} shrink-0 border-amber-300 text-amber-950 bg-white hover:bg-amber-100`}
+              >
+                {materializing ? 'Menyimpan...' : 'Simpan Baris Penyesuaian'}
+              </button>
+            </div>
           )}
         </div>
 

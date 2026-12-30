@@ -101,6 +101,7 @@ export interface Attendance {
   coachName: string;
   coachEmail?: string;
   sessionSlot?: SessionSlot;
+  submissionId?: string;
   notes: string;
   visibility: 'public';
   createdAt?: Timestamp | null;
@@ -725,6 +726,24 @@ export function makeAttendanceUniqueKey(
   const cleanLevel = normalizeAttendanceLevelKey(programLevel);
   const cleanMember = memberId.trim();
   return `${cleanDate}__${cleanSlot}__${cleanLevel}__${cleanMember}`;
+}
+
+export function makeAttendanceCoachDayKey(
+  sessionDate: string,
+  programLevel: string = 'Reguler',
+  coachEmailOrName: string = '',
+  memberId: string = ''
+): string {
+  const cleanDate = sessionDate.trim();
+  const cleanLevel = normalizeAttendanceLevelKey(programLevel);
+  const cleanCoach = coachEmailOrName.trim().toLowerCase().replace(/[^a-z0-9@._-]+/g, '_');
+  const cleanMember = memberId.trim();
+  return `${cleanDate}__${cleanLevel}__${cleanCoach}__${cleanMember}`;
+}
+
+export function makeAdjustmentDocId(memberId: string, index: number): string {
+  const cleanMember = memberId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `att_adj_${cleanMember}_${String(index).padStart(3, '0')}`.slice(0, 120);
 }
 
 export function makeAttendanceDocId(

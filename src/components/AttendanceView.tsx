@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarCheck,
   CheckCircle2,
   Download,
@@ -31,6 +32,7 @@ import {
   type AttendanceStatus,
   type Coach,
   type CoachAccount,
+  type CoachHonor,
   type Member,
   type MemberPrivateContact,
   type ProgramLevel,
@@ -40,14 +42,16 @@ import {
   cleanupDuplicateAttendanceRecords,
   correctMemberSessionQuota,
   deleteAttendanceRecord,
+  DuplicateAttendanceError,
   formatFriendlyError,
-  logAttendanceWithQuotaUpdate,
   renewMemberPackage,
-  saveDailyBatchAttendanceAndHonor,
+  saveBatchAttendanceAtomic,
+  saveSingleAttendanceAtomic,
   syncCoachHonorsForDate,
-  updateAttendanceRecord,
 } from '../services/clubService';
 import { exportAttendanceCsv } from '../utils/exportCsv';
+import { computeMemberSessionSummary } from '../utils/sessionCardExport';
+import { buildAttendanceAuditReport } from '../utils/attendanceAudit';
 import {
   EmptyState,
   FieldLabel,
@@ -60,10 +64,12 @@ import {
 } from './UI';
 import { WhatsAppReminderModal } from './WhatsAppReminderModal';
 import { SessionCardModal } from './SessionCardModal';
+import { AttendanceAuditPanel } from './AttendanceAuditPanel';
 
 interface AttendanceViewProps {
   members: Member[];
   attendance: Attendance[];
+  coachHonors?: CoachHonor[];
   memberContacts?: Record<string, MemberPrivateContact>;
   coachAccounts?: CoachAccount[];
   coaches?: Coach[];
@@ -86,6 +92,7 @@ interface CoachOption {
 export function AttendanceView({
   members,
   attendance,
+  coachHonors = [],
   memberContacts = {},
   coachAccounts = [],
   coaches = [],
@@ -97,6 +104,18 @@ export function AttendanceView({
   honorRates,
   onRefreshData,
 }: AttendanceViewProps) {
+  const [activeTab, setActiveTab] = useState<'absensi' | 'audit'>('absensi');
+  const inFlightRef = useRef(false);
+
+  const auditCount = useMemo(() => {
+    if (isCoachOnly) return 0;
+    return buildAttendanceAuditReport({
+      members,
+      attendance,
+      coachHonors,
+      coachAccounts,
+    }).totalIssues;
+  }, [isCoachOnly, members, attendance, coachHonors, coachAccounts]);
   const allowedLevels = useMemo<ProgramLevel[]>(() => {
     if (isCoachOnly && assignedLevels && assignedLevels.length > 0) {
       const filtered = assignedLevels.filter((lvl) => lvl !== 'Lanjutan');
@@ -370,15 +389,26 @@ export function AttendanceView({
     [scopedMembers]
   );
 
+  const memberSessionSummaryMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof computeMemberSessionSummary>>();
+    for (const m of members) {
+      map.set(m.id, computeMemberSessionSummary(m, attendance));
+    }
+    return map;
+  }, [members, attendance]);
+
+  const getMemberSummary = (m: Member) =>
+    memberSessionSummaryMap.get(m.id) || computeMemberSessionSummary(m, attendance);
+
   const lowQuotaMembersCount = useMemo(
-    () => packageMembers.filter((m) => Math.max(0, m.sessionQuota - m.sessionUsed) <= 2).length,
-    [packageMembers]
+    () => packageMembers.filter((m) => getMemberSummary(m).remaining <= 2).length,
+    [packageMembers, memberSessionSummaryMap]
   );
 
   const getRemainingForAttendance = (att: Attendance): number | null => {
     const m = memberById.get(att.memberId);
     if (m && m.sessionQuota > 0) {
-      return Math.max(0, m.sessionQuota - m.sessionUsed);
+      return getMemberSummary(m).remaining;
     }
     if (att.totalSessions > 0) {
       return Math.max(0, att.totalSessions - att.sessionNumber);
@@ -415,7 +445,8 @@ export function AttendanceView({
       : undefined;
 
   const handleSaveBatch = async () => {
-    if (batchBusy || batchMembers.length === 0) return;
+    if (batchBusy || inFlightRef.current || batchMembers.length === 0) return;
+    inFlightRef.current = true;
     setBatchBusy(true);
     setFeedback(null);
     try {
@@ -433,16 +464,28 @@ export function AttendanceView({
         };
       });
 
-      const res = await saveDailyBatchAttendanceAndHonor({
+      const res = await saveBatchAttendanceAtomic({
         sessionDate: batchDate,
         sessionSlot: batchSlot,
         programLevel: batchLevel,
         entries,
+        allAttendance: attendance,
         coachAccounts,
         fallbackCoachAccount,
         isAdmin: !isCoachOnly,
         filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
       });
+
+      const presentProofs = res.proofs.filter((p) => p.status === 'Hadir');
+      const proofLines = presentProofs
+        .slice(0, 4)
+        .map((p) => {
+          const countTxt = p.sessionQuota > 0 ? `${p.sessionUsed} dari ${p.sessionQuota}` : 'bulanan';
+          const honorTxt = p.honorAmount > 0 ? `, honor ${p.coachName} masuk (${formatRupiah(p.honorAmount)})` : '';
+          return `${p.memberName} (${countTxt}${honorTxt})`;
+        })
+        .join('; ');
+      const extraProof = presentProofs.length > 4 ? ` +${presentProofs.length - 4} lainnya` : '';
 
       let quotaNote = '';
       if (res.newlyDeductedCount > 0) {
@@ -452,32 +495,29 @@ export function AttendanceView({
       } else if (res.presentCount > 0) {
         quotaNote += ' Sisa pertemuan tidak dikurangi dua kali.';
       }
+      if (res.lockedHonors > 0) {
+        quotaNote += ' Sebagian honor sesi sudah dibayar sehingga tidak diubah.';
+      }
 
-      let honorNote = '';
-      if (res.honorError) {
+      if (res.duplicateWarnings.length > 0) {
         setFeedback({
           type: 'warning',
-          text: `Absensi berhasil disimpan (${res.presentCount}/${res.savedCount} hadir), namun ${res.honorError}`,
+          text: `Tersimpan & terkonfirmasi server (${res.presentCount}/${res.savedCount} hadir). Peringatan duplikat: ${res.duplicateWarnings.join(' · ')}.${proofLines ? ` Bukti: ${proofLines}${extraProof}.` : ''}${quotaNote}`,
         });
       } else {
-        if (res.syncedHonors > 0) {
-          honorNote = ' Honor pelatih otomatis tercatat sesuai tarif.';
-        }
-        if (res.lockedHonors > 0) {
-          honorNote += ' Sebagian honor sesi sudah dibayar sehingga tidak diubah.';
-        }
         setFeedback({
           type: 'success',
-          text: `Absensi berhasil disimpan! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount}/${res.savedCount} hadir.${quotaNote}${honorNote}`,
+          text: `Tersimpan & terkonfirmasi server! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount}/${res.savedCount} hadir.${proofLines ? ` Bukti: ${proofLines}${extraProof}.` : ''}${quotaNote}`,
         });
       }
       await onRefreshData();
     } catch (err) {
       setFeedback({
         type: 'error',
-        text: formatFriendlyError(err, 'Gagal menyimpan absensi'),
+        text: `Gagal menyimpan, coba lagi. (${formatFriendlyError(err, 'Data absensi & honor belum tersimpan di server')})`,
       });
     } finally {
+      inFlightRef.current = false;
       setBatchBusy(false);
     }
   };
@@ -516,7 +556,8 @@ export function AttendanceView({
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (busy || !selectedMember) return;
+    if (busy || inFlightRef.current || !selectedMember) return;
+    inFlightRef.current = true;
     setBusy(true);
     setModalError(null);
     setFeedback(null);
@@ -529,82 +570,55 @@ export function AttendanceView({
         sessionSlot,
         targetLevel
       );
-      const projectedSessionNum =
-        selectedMember.sessionQuota > 0
-          ? selectedMember.sessionUsed + (status === 'Hadir' ? 1 : 0)
-          : attendance.filter((a) => a.memberId === selectedMember.id).length + 1;
 
-      const saveRes = await logAttendanceWithQuotaUpdate(
-        {
-          memberId: selectedMember.id,
-          memberCode: selectedMember.memberCode,
-          memberName: selectedMember.fullName,
-          programLevel: targetLevel,
-          sessionNumber: projectedSessionNum,
-          totalSessions: selectedMember.sessionQuota,
-          sessionDate,
-          sessionSlot,
-          status,
-          materialCovered,
-          coachId: chosen.coachId || (isCoachOnly ? coachId : undefined),
-          coachName: chosen.name,
-          coachEmail: chosen.email,
-          notes,
-        },
-        { existingDocId: existingSameSession?.id, isAdmin: !isCoachOnly }
-      );
-
-      let honorWarning = '';
-      if (chosen.email) {
-        try {
-          await syncCoachHonorsForDate({
-            sessionDate,
-            coachAccounts,
-            fallbackCoachAccount,
-            filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
-            isAdmin: !isCoachOnly,
-          });
-        } catch (honorErr) {
-          honorWarning = formatFriendlyError(honorErr, 'Honor otomatis belum tersinkron');
-        }
-      }
+      const proof = await saveSingleAttendanceAtomic({
+        member: selectedMember,
+        programLevel: targetLevel,
+        sessionDate,
+        sessionSlot,
+        status,
+        coachId: chosen.coachId || (isCoachOnly ? coachId : undefined),
+        coachEmail: chosen.email,
+        coachName: chosen.name,
+        materialCovered,
+        notes,
+        coachAccounts,
+        fallbackCoachAccount,
+        isAdmin: !isCoachOnly,
+        allowUpdateExistingId: existingSameSession?.id,
+      });
 
       setModalOpen(false);
-      if (honorWarning) {
+      const honorTxt =
+        proof.status === 'Hadir' && proof.honorAmount > 0
+          ? `, honor ${proof.coachName} masuk (${formatRupiah(proof.honorAmount)})`
+          : proof.honorLocked
+            ? ' (honor sesi sudah dibayar sehingga tidak diubah)'
+            : '';
+      if (proof.sessionQuota > 0) {
+        const remAfter = Math.max(0, proof.sessionQuota - proof.sessionUsed);
+        const dupInfo = proof.delta === 0 ? ' (tanpa mengurangi dua kali)' : '';
         setFeedback({
-          type: 'warning',
-          text: `Absensi berhasil disimpan (${selectedMember.fullName}), namun ${honorWarning}`,
+          type: 'success',
+          text: `Tersimpan & terkonfirmasi server: ${proof.memberName} tercatat pertemuan ${proof.sessionUsed} dari ${proof.sessionQuota} (sisa ${remAfter})${honorTxt}${dupInfo}.`,
         });
-      } else if (saveRes.sessionQuota > 0) {
-        const remAfter = Math.max(0, saveRes.sessionQuota - saveRes.sessionUsed);
-        if (saveRes.delta > 0) {
-          setFeedback({
-            type: 'success',
-            text: `Absensi berhasil disimpan. Sisa pertemuan ${selectedMember.fullName} berkurang 1 (terpakai ${saveRes.sessionUsed}/${saveRes.sessionQuota}, sisa ${remAfter}).`,
-          });
-        } else if (saveRes.delta < 0) {
-          setFeedback({
-            type: 'success',
-            text: `Absensi ${selectedMember.fullName} diperbarui. Sisa pertemuan kembali +1 (terpakai ${saveRes.sessionUsed}/${saveRes.sessionQuota}, sisa ${remAfter}).`,
-          });
-        } else {
-          setFeedback({
-            type: 'success',
-            text: `Absensi ${selectedMember.fullName} diperbarui tanpa mengurangi sisa pertemuan dua kali (terpakai ${saveRes.sessionUsed}/${saveRes.sessionQuota}, sisa ${remAfter}).`,
-          });
-        }
       } else {
         setFeedback({
           type: 'success',
-          text: `Absensi berhasil disimpan untuk ${selectedMember.fullName}.`,
+          text: `Tersimpan & terkonfirmasi server: ${proof.memberName} tercatat ${proof.status === 'Alfa' ? 'Alpa' : proof.status} (${formatDateID(proof.sessionDate)} · Sesi ${proof.sessionSlot})${honorTxt}.`,
         });
       }
       await onRefreshData();
     } catch (err) {
-      const msg = formatFriendlyError(err, 'Gagal menyimpan absensi');
-      setModalError(msg);
-      setFeedback({ type: 'error', text: msg });
+      if (err instanceof DuplicateAttendanceError) {
+        setModalError(err.message);
+      } else {
+        const msg = `Gagal menyimpan, coba lagi. (${formatFriendlyError(err, 'Data absensi & honor belum tersimpan di server')})`;
+        setModalError(msg);
+        setFeedback({ type: 'error', text: msg });
+      }
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   };
@@ -627,64 +641,60 @@ export function AttendanceView({
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingAtt) return;
+    if (!editingAtt || inFlightRef.current) return;
+    inFlightRef.current = true;
     setEditBusy(true);
     setEditError(null);
     setFeedback(null);
     try {
       const chosen = resolveCoachOption(editCoachVal);
       const member = members.find((m) => m.id === editingAtt.memberId);
-      const editRes = await updateAttendanceRecord(
-        editingAtt,
-        {
-          status: editStatus,
-          sessionSlot: editSlot,
-          coachId: chosen.coachId || editingAtt.coachId || (isCoachOnly ? coachId : undefined),
-          coachName: chosen.name,
-          coachEmail: chosen.email,
-          notes: editNotes,
-        },
-        member
-      );
+      if (!member) {
+        throw new Error('Data siswa tidak ditemukan.');
+      }
 
-      await syncCoachHonorsForDate({
+      const proof = await saveSingleAttendanceAtomic({
+        member,
+        programLevel: editingAtt.programLevel,
         sessionDate: editingAtt.sessionDate,
+        sessionSlot: editSlot,
+        status: editStatus,
+        coachId: chosen.coachId || editingAtt.coachId || (isCoachOnly ? coachId : undefined),
+        coachEmail: chosen.email,
+        coachName: chosen.name,
+        materialCovered: editingAtt.materialCovered || '',
+        notes: editNotes,
         coachAccounts,
         fallbackCoachAccount,
-        filterCoachEmail: isCoachOnly && coachEmail ? coachEmail.trim().toLowerCase() : undefined,
         isAdmin: !isCoachOnly,
-        knownSlotsToCheck:
-          isCoachOnly && coachEmail
-            ? [
-                {
-                  coachEmail: coachEmail.trim().toLowerCase(),
-                  sessionSlot: editingAtt.sessionSlot || 'Sore',
-                  programLevel: editingAtt.programLevel,
-                },
-              ]
-            : undefined,
+        allowUpdateExistingId: editingAtt.id,
       });
 
       setEditingAtt(null);
+      const honorTxt =
+        proof.status === 'Hadir' && proof.honorAmount > 0
+          ? `, honor ${proof.coachName} (${formatRupiah(proof.honorAmount)})`
+          : '';
       const editQuotaMsg =
-        editRes.sessionQuota > 0
-          ? editRes.delta === 0
-            ? ' Sisa pertemuan tidak berkurang dua kali.'
-            : editRes.delta > 0
-              ? ` Sisa pertemuan menjadi ${Math.max(0, editRes.sessionQuota - editRes.sessionUsed)} sesi.`
-              : ` Sisa pertemuan dikembalikan menjadi ${Math.max(0, editRes.sessionQuota - editRes.sessionUsed)} sesi.`
+        proof.sessionQuota > 0
+          ? ` Pertemuan menjadi ${proof.sessionUsed} dari ${proof.sessionQuota} (sisa ${Math.max(0, proof.sessionQuota - proof.sessionUsed)}).`
           : '';
       const updatedName = resolveMemberIdentity(memberById, editingAtt).memberName;
       setFeedback({
         type: 'success',
-        text: `Absensi berhasil diperbarui (${updatedName} · ${formatDateID(editingAtt.sessionDate)}).${editQuotaMsg} Honor otomatis disesuaikan.`,
+        text: `Tersimpan & terkonfirmasi server (${updatedName} · ${formatDateID(editingAtt.sessionDate)}).${editQuotaMsg}${honorTxt}`,
       });
       await onRefreshData();
     } catch (err) {
-      const msg = formatFriendlyError(err, 'Gagal memperbarui absensi');
-      setEditError(msg);
-      setFeedback({ type: 'error', text: msg });
+      if (err instanceof DuplicateAttendanceError) {
+        setEditError(err.message);
+      } else {
+        const msg = `Gagal menyimpan, coba lagi. (${formatFriendlyError(err, 'Gagal memperbarui absensi')})`;
+        setEditError(msg);
+        setFeedback({ type: 'error', text: msg });
+      }
     } finally {
+      inFlightRef.current = false;
       setEditBusy(false);
     }
   };
@@ -733,7 +743,8 @@ export function AttendanceView({
 
   const openCorrectModal = (m: Member) => {
     setCorrectMember(m);
-    setCorrUsed(Math.max(0, m.sessionUsed));
+    const summary = getMemberSummary(m);
+    setCorrUsed(summary.usedCount);
     setCorrTotal(Math.max(0, m.sessionQuota));
     setCorrRenewedDate(m.packageRenewedDate || '');
     setCorrError(null);
@@ -875,6 +886,45 @@ export function AttendanceView({
         </div>
       </div>
 
+      {!isCoachOnly && (
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl w-fit">
+          <button
+            type="button"
+            onClick={() => setActiveTab('absensi')}
+            className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              activeTab === 'absensi'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Absensi &amp; Kuota
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('audit')}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
+              activeTab === 'audit'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            {auditCount > 0 && <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />}
+            <span>Audit Bermasalah ({auditCount})</span>
+          </button>
+        </div>
+      )}
+
+      {!isCoachOnly && activeTab === 'audit' ? (
+        <AttendanceAuditPanel
+          members={members}
+          attendance={attendance}
+          coachHonors={coachHonors}
+          coachAccounts={coachAccounts}
+          onOpenSessionCard={(m) => setSessionCardMember(m)}
+          onRefreshData={onRefreshData}
+        />
+      ) : (
+        <>
       {feedback && (
         <div
           role="status"
@@ -1019,7 +1069,7 @@ export function AttendanceView({
                 visibleBatchMembers.map((m) => {
                 const st = statusMap[m.id] || 'Alfa';
                 const isPresent = st === 'Hadir';
-                const rem = m.sessionQuota > 0 ? Math.max(0, m.sessionQuota - m.sessionUsed) : null;
+                const rem = m.sessionQuota > 0 ? getMemberSummary(m).remaining : null;
                 return (
                   <div
                     key={m.id}
@@ -1170,9 +1220,10 @@ export function AttendanceView({
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
             {packageMembers.map((m) => {
-              const rem = Math.max(0, m.sessionQuota - m.sessionUsed);
+              const summary = getMemberSummary(m);
+              const rem = summary.remaining;
               const isLow = rem <= 2;
-              const pct = Math.min(100, Math.round((m.sessionUsed / m.sessionQuota) * 100));
+              const pct = summary.totalQuota > 0 ? Math.min(100, Math.round((summary.usedCount / summary.totalQuota) * 100)) : 0;
               return (
                 <div
                   key={m.id}
@@ -1208,7 +1259,7 @@ export function AttendanceView({
                           : 'bg-sky-50 text-sky-700 border border-sky-200'
                       }`}
                     >
-                      {rem === 0 ? `Habis ${m.sessionQuota}/${m.sessionQuota}` : `Sisa ${rem}`}
+                      {rem === 0 ? `Habis ${summary.totalQuota}/${summary.totalQuota}` : `Sisa ${rem}`}
                     </span>
                   </div>
                   <div className="space-y-1">
@@ -1219,7 +1270,7 @@ export function AttendanceView({
                       />
                     </div>
                     <p className="text-xs text-slate-600 tabular-nums">
-                      Terpakai {m.sessionUsed} dari {m.sessionQuota} pertemuan
+                      Terpakai {summary.usedCount} dari {summary.totalQuota} pertemuan
                       {isLow && (
                         <span className="ml-1.5 font-semibold text-rose-700">
                           · {rem === 0 ? 'Paket habis!' : 'Perlu perpanjang'}
@@ -1438,6 +1489,8 @@ export function AttendanceView({
           </div>
         )}
       </section>
+      </>
+      )}
 
       {/* Modal Catat Pertemuan Satuan */}
       <Modal
@@ -1469,7 +1522,7 @@ export function AttendanceView({
                 <option key={m.id} value={m.id}>
                   {m.memberCode} — {m.fullName} ({m.programLevel}
                   {m.sessionQuota > 0
-                    ? ` · ${m.sessionUsed}/${m.sessionQuota}, sisa ${Math.max(0, m.sessionQuota - m.sessionUsed)}`
+                    ? ` · ${getMemberSummary(m).usedCount}/${getMemberSummary(m).totalQuota}, sisa ${getMemberSummary(m).remaining}`
                     : ''}
                   )
                 </option>
@@ -1697,8 +1750,8 @@ export function AttendanceView({
               <p>
                 Paket saat ini:{' '}
                 <strong className="tabular-nums">
-                  Terpakai {renewMember.sessionUsed} dari {renewMember.sessionQuota}, sisa{' '}
-                  {Math.max(0, renewMember.sessionQuota - renewMember.sessionUsed)}
+                  Terpakai {getMemberSummary(renewMember).usedCount} dari {getMemberSummary(renewMember).totalQuota}, sisa{' '}
+                  {getMemberSummary(renewMember).remaining}
                 </strong>
               </p>
               {renewMember.packageRenewedDate && (

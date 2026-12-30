@@ -58,6 +58,7 @@ import {
   parentConfirmInvoicePayment,
   submitRegistration,
 } from '../services/clubService';
+import { computeMemberSessionSummary } from '../utils/sessionCardExport';
 import {
   EmptyState,
   FieldLabel,
@@ -345,12 +346,14 @@ export function ParentPortalView({
     }
   };
 
-  const sessionRemaining = activeMember
-    ? Math.max(0, activeMember.sessionQuota - activeMember.sessionUsed)
-    : 0;
+  const activeSessionSummary = activeMember
+    ? computeMemberSessionSummary(activeMember, attendance)
+    : null;
+  const sessionRemaining = activeSessionSummary ? activeSessionSummary.remaining : 0;
+  const sessionUsedCount = activeSessionSummary ? activeSessionSummary.usedCount : 0;
   const sessionPercent =
-    activeMember && activeMember.sessionQuota > 0
-      ? Math.min(100, Math.round((activeMember.sessionUsed / activeMember.sessionQuota) * 100))
+    activeSessionSummary && activeSessionSummary.totalQuota > 0
+      ? Math.min(100, Math.round((sessionUsedCount / activeSessionSummary.totalQuota) * 100))
       : 0;
 
   return (
@@ -629,7 +632,7 @@ export function ParentPortalView({
                 ) : (
                   filteredMembers.map((m) => {
                     const isSelected = activeMember?.id === m.id;
-                    const rem = Math.max(0, m.sessionQuota - m.sessionUsed);
+                    const rem = computeMemberSessionSummary(m, attendance).remaining;
                     return (
                       <button
                         key={m.id}
@@ -778,7 +781,7 @@ export function ParentPortalView({
                                   Progres Pertemuan Kelas {activeMember.programLevel}
                                 </h4>
                                 <p className="text-xs text-slate-500">
-                                  Pertemuan ke-{activeMember.sessionUsed} dari {activeMember.sessionQuota} sesi paket aktif
+                                  Pertemuan ke-{sessionUsedCount} dari {activeMember.sessionQuota} sesi paket aktif
                                 </p>
                               </div>
                               <span className={`text-sm font-bold font-mono tabular-nums ${sessionRemaining <= 2 ? 'text-rose-700' : 'text-sky-700'}`}>
@@ -972,7 +975,7 @@ export function ParentPortalView({
                                 Kuota Paket Pertemuan Aktif
                               </span>
                               <span className="text-sm font-mono font-bold text-slate-900 tabular-nums">
-                                {activeMember.sessionUsed} terpakai · {sessionRemaining} tersisa (Total {activeMember.sessionQuota})
+                                {sessionUsedCount} terpakai · {sessionRemaining} tersisa (Total {activeMember.sessionQuota})
                               </span>
                             </div>
                             <div className="w-full h-2.5 bg-slate-200 rounded-full overflow-hidden">

@@ -8,6 +8,8 @@ import {
 } from '../types/club';
 
 export const MANUAL_CARD_MARKER = 'Catatan Manual Kartu';
+export const ADJUSTMENT_MARKER = 'Input manual, detail belum dilengkapi';
+export const MATCHED_HONOR_MARKER = 'Catatan Hasil Pencocokan Honor Lama';
 
 export interface SessionCardRow {
   number: number;
@@ -15,10 +17,13 @@ export interface SessionCardRow {
   dayDateText: string;
   slotText: string;
   coachText: string;
+  classText: string;
   statusText: string;
   rawStatus: Attendance['status'] | '';
   notesText: string;
   isManual: boolean;
+  isAdjustment: boolean;
+  isVirtualAdjustment: boolean;
 }
 
 const SLOT_ORDER: Record<SessionSlot, number> = {
@@ -27,6 +32,23 @@ const SLOT_ORDER: Record<SessionSlot, number> = {
   Sore: 2,
   Malam: 3,
 };
+
+export function isAdjustmentRow(att: Pick<Attendance, 'materialCovered' | 'coachName' | 'id'> | null | undefined): boolean {
+  if (!att) return false;
+  return (
+    att.materialCovered === ADJUSTMENT_MARKER ||
+    (att.id.startsWith('att_adj_') && (att.coachName || '').trim().toLowerCase() === 'belum dilengkapi')
+  );
+}
+
+export function isManualCardRow(att: Pick<Attendance, 'materialCovered' | 'coachEmail'> | null | undefined): boolean {
+  if (!att) return false;
+  return (
+    att.materialCovered === MANUAL_CARD_MARKER ||
+    att.materialCovered === ADJUSTMENT_MARKER ||
+    att.materialCovered === MATCHED_HONOR_MARKER
+  );
+}
 
 export function formatShortDayDateID(dateStr: string): string {
   if (!dateStr) return '';
@@ -44,12 +66,133 @@ export function formatShortDayDateID(dateStr: string): string {
 export function formatCoachLabel(rawName: string): string {
   const name = (rawName || '').trim();
   if (!name) return '-';
+  if (name.toLowerCase() === 'belum dilengkapi') return 'Belum dilengkapi';
   if (/^coach\b/i.test(name)) return name;
   return `Coach ${name}`;
 }
 
+export interface MemberSessionSummary {
+  totalQuota: number;
+  storedUsed: number;
+  realCount: number;
+  adjustmentDocsCount: number;
+  virtualAdjustmentCount: number;
+  usedCount: number;
+  remaining: number;
+  isExhausted: boolean;
+  countedRows: Attendance[];
+  realRows: Attendance[];
+  adjustmentDocs: Attendance[];
+  otherStatusLogs: Attendance[];
+  hiddenBeforeRenewalLogs: Attendance[];
+}
+
 /**
- * Pure read-only mapper: builds exact `member.sessionQuota` rows from existing Attendance records.
+ * Single source of truth for computing a student's displayed meeting count from real Attendance rows.
+ * - Counts deduplicated 'Hadir' rows, manual card rows, and adjustment rows belonging to the active package.
+ * - Preserves legacy counts: if stored `member.sessionUsed` exceeds real rows (e.g., Rasi 8/8 with missing details),
+ *   returns `virtualAdjustmentCount` equal to the difference so displayed count NEVER drops or jumps to 9.
+ * - Never hides real rows silently: surfaces any pre-renewal 'Hadir' rows inside `hiddenBeforeRenewalLogs`.
+ */
+export function computeMemberSessionSummary(
+  member: Member,
+  attendance: Attendance[]
+): MemberSessionSummary {
+  const totalQuota = Math.max(0, Number(member.sessionQuota) || 0);
+  const storedUsed = Math.max(0, Number(member.sessionUsed) || 0);
+  const renewedDate = (member.packageRenewedDate || '').trim();
+
+  const hiddenBeforeRenewalLogs: Attendance[] = [];
+  const deduped = new Map<string, Attendance>();
+  const adjustmentDocsRaw: Attendance[] = [];
+
+  for (const a of attendance) {
+    if (a.memberId !== member.id) continue;
+
+    // Permanent adjustment rows always belong to the active package until admin edits or deletes them
+    if (isAdjustmentRow(a)) {
+      if (a.status === 'Hadir') {
+        adjustmentDocsRaw.push(a);
+      }
+      continue;
+    }
+
+    if (renewedDate && a.sessionDate < renewedDate) {
+      if (a.status === 'Hadir' || isManualCardRow(a)) {
+        hiddenBeforeRenewalLogs.push(a);
+      }
+      continue;
+    }
+
+    const key = makeAttendanceUniqueKey(
+      a.sessionDate,
+      a.sessionSlot || 'Sore',
+      a.programLevel,
+      a.memberId
+    );
+    const prev = deduped.get(key);
+    if (
+      !prev ||
+      (prev.status !== 'Hadir' && a.status === 'Hadir') ||
+      (prev.status === a.status && !(prev.coachEmail || '').trim() && Boolean((a.coachEmail || '').trim()))
+    ) {
+      deduped.set(key, a);
+    }
+  }
+
+  const allSorted = Array.from(deduped.values()).sort((a, b) => {
+    const cmp = a.sessionDate.localeCompare(b.sessionDate);
+    if (cmp !== 0) return cmp;
+    return (SLOT_ORDER[a.sessionSlot || 'Sore'] ?? 2) - (SLOT_ORDER[b.sessionSlot || 'Sore'] ?? 2);
+  });
+
+  const realRows = allSorted.filter(
+    (a) => a.status === 'Hadir' || a.materialCovered === MANUAL_CARD_MARKER || a.materialCovered === MATCHED_HONOR_MARKER
+  );
+  const otherStatusLogs = allSorted.filter(
+    (a) => a.status !== 'Hadir' && a.materialCovered !== MANUAL_CARD_MARKER && a.materialCovered !== MATCHED_HONOR_MARKER
+  );
+
+  // Deduplicate adjustment docs by id and sort deterministically
+  const seenAdj = new Set<string>();
+  const adjustmentDocs = adjustmentDocsRaw
+    .filter((a) => {
+      if (seenAdj.has(a.id)) return false;
+      seenAdj.add(a.id);
+      return true;
+    })
+    .sort((a, b) => a.id.localeCompare(b.id));
+
+  const realCount = realRows.length;
+  const adjustmentDocsCount = adjustmentDocs.length;
+  const actualTotal = realCount + adjustmentDocsCount;
+
+  // For package members, preserve any legacy manual count that hasn't been materialized into rows yet
+  const virtualAdjustmentCount = totalQuota > 0 ? Math.max(0, storedUsed - actualTotal) : 0;
+  const usedCount = totalQuota > 0 ? actualTotal + virtualAdjustmentCount : realCount;
+  const remaining = Math.max(0, totalQuota - usedCount);
+  const isExhausted = totalQuota > 0 && remaining === 0;
+
+  return {
+    totalQuota,
+    storedUsed,
+    realCount,
+    adjustmentDocsCount,
+    virtualAdjustmentCount,
+    usedCount,
+    remaining,
+    isExhausted,
+    countedRows: [...realRows, ...adjustmentDocs],
+    realRows,
+    adjustmentDocs,
+    otherStatusLogs,
+    hiddenBeforeRenewalLogs: hiddenBeforeRenewalLogs.sort((a, b) => b.sessionDate.localeCompare(a.sessionDate)),
+  };
+}
+
+/**
+ * Pure read-only mapper: builds rows for Kartu Catatan Pertemuan from real Attendance records
+ * plus any adjustment placeholder rows so the card's total ALWAYS equals the displayed count.
  * Never mutates data, never triggers sync, never alters quota or honor calculations.
  */
 export function buildSessionCardData(
@@ -61,66 +204,101 @@ export function buildSessionCardData(
   usedCount: number;
   remaining: number;
   isExhausted: boolean;
+  realCount: number;
+  adjustmentDocsCount: number;
+  virtualAdjustmentCount: number;
   otherStatusLogs: Attendance[];
+  hiddenBeforeRenewalLogs: Attendance[];
 } {
-  const totalQuota = Math.max(0, Number(member.sessionQuota) || 0);
-  const usedCount = Math.max(0, Number(member.sessionUsed) || 0);
-  const remaining = Math.max(0, totalQuota - usedCount);
-  const isExhausted = totalQuota > 0 && remaining === 0;
-  const renewedDate = (member.packageRenewedDate || '').trim();
+  const summary = computeMemberSessionSummary(member, attendance);
+  const {
+    totalQuota,
+    usedCount,
+    remaining,
+    isExhausted,
+    realCount,
+    adjustmentDocsCount,
+    virtualAdjustmentCount,
+    realRows,
+    adjustmentDocs,
+    otherStatusLogs,
+    hiddenBeforeRenewalLogs,
+  } = summary;
 
-  // Read-only deduplication in memory using unique key (tanggal + sesi + kelas + athleteId)
-  const deduped = new Map<string, Attendance>();
-  for (const a of attendance) {
-    if (a.memberId !== member.id) continue;
-    if (renewedDate && a.sessionDate < renewedDate) continue;
-    const key = makeAttendanceUniqueKey(
-      a.sessionDate,
-      a.sessionSlot || 'Sore',
-      a.programLevel,
-      a.memberId
-    );
-    const prev = deduped.get(key);
-    if (!prev || (prev.status !== 'Hadir' && a.status === 'Hadir')) {
-      deduped.set(key, a);
-    }
+  // Never hide real rows or adjustment docs: show at least totalQuota, or more if actual rows exceed quota
+  const totalRowSlots = Math.max(totalQuota, usedCount, 1);
+  const rows: SessionCardRow[] = [];
+
+  // 1. Real dated rows sorted oldest-first (guaranteed to show every session whose honor was recorded)
+  for (const att of realRows) {
+    const statusLabel = att.status === 'Alfa' ? 'Alpa' : att.status;
+    rows.push({
+      number: rows.length + 1,
+      attendance: att,
+      dayDateText: formatShortDayDateID(att.sessionDate),
+      slotText: att.sessionSlot || 'Sore',
+      coachText: formatCoachLabel(att.coachName || member.coachName),
+      classText: att.programLevel || member.programLevel,
+      statusText: statusLabel,
+      rawStatus: att.status,
+      notesText: (att.notes || '').trim(),
+      isManual: isManualCardRow(att),
+      isAdjustment: false,
+      isVirtualAdjustment: false,
+    });
   }
 
-  const allSorted = Array.from(deduped.values()).sort((a, b) => {
-    const cmp = a.sessionDate.localeCompare(b.sessionDate);
-    if (cmp !== 0) return cmp;
-    return (SLOT_ORDER[a.sessionSlot || 'Sore'] ?? 2) - (SLOT_ORDER[b.sessionSlot || 'Sore'] ?? 2);
-  });
-
-  // Include all 'Hadir' entries and any admin manual card entries, sorted oldest-first
-  const eligibleForCard = allSorted.filter(
-    (a) => a.status === 'Hadir' || a.materialCovered === MANUAL_CARD_MARKER
-  );
-  const otherStatusLogs = allSorted.filter(
-    (a) => a.status !== 'Hadir' && a.materialCovered !== MANUAL_CARD_MARKER
-  );
-
-  // If historical records exceed the active quota, show the latest `totalQuota` eligible rows in order
-  const rowsForCard =
-    totalQuota > 0 && eligibleForCard.length > totalQuota
-      ? eligibleForCard.slice(eligibleForCard.length - totalQuota)
-      : eligibleForCard;
-
-  const rowCount = Math.max(totalQuota, 1);
-  const rows: SessionCardRow[] = [];
-  for (let i = 0; i < rowCount; i++) {
-    const att = rowsForCard[i] || null;
-    const statusLabel = att ? (att.status === 'Alfa' ? 'Alpa' : att.status) : '';
+  // 2. Materialized adjustment docs waiting for date/coach details
+  for (const adj of adjustmentDocs) {
     rows.push({
-      number: i + 1,
-      attendance: att,
-      dayDateText: att ? formatShortDayDateID(att.sessionDate) : '',
-      slotText: att ? att.sessionSlot || 'Sore' : '',
-      coachText: att ? formatCoachLabel(att.coachName || member.coachName) : '',
-      statusText: statusLabel,
-      rawStatus: att ? att.status : '',
-      notesText: att ? (att.notes || '').trim() : '',
-      isManual: Boolean(att && att.materialCovered === MANUAL_CARD_MARKER),
+      number: rows.length + 1,
+      attendance: adj,
+      dayDateText: 'Tanggal belum diisi',
+      slotText: '-',
+      coachText: adj.coachName || 'Belum dilengkapi',
+      classText: adj.programLevel || member.programLevel,
+      statusText: 'Hadir',
+      rawStatus: 'Hadir',
+      notesText: (adj.notes || '').trim() || ADJUSTMENT_MARKER,
+      isManual: true,
+      isAdjustment: true,
+      isVirtualAdjustment: false,
+    });
+  }
+
+  // 3. Un-materialized legacy gap rows (display-only until admin confirms materializing or edits them directly)
+  for (let i = 0; i < virtualAdjustmentCount; i++) {
+    rows.push({
+      number: rows.length + 1,
+      attendance: null,
+      dayDateText: 'Tanggal belum diisi',
+      slotText: '-',
+      coachText: 'Belum dilengkapi',
+      classText: member.programLevel,
+      statusText: 'Hadir',
+      rawStatus: 'Hadir',
+      notesText: ADJUSTMENT_MARKER,
+      isManual: true,
+      isAdjustment: true,
+      isVirtualAdjustment: true,
+    });
+  }
+
+  // 4. Remaining unused empty rows up to totalQuota
+  while (rows.length < totalRowSlots) {
+    rows.push({
+      number: rows.length + 1,
+      attendance: null,
+      dayDateText: '',
+      slotText: '',
+      coachText: '',
+      classText: '',
+      statusText: '',
+      rawStatus: '',
+      notesText: '',
+      isManual: false,
+      isAdjustment: false,
+      isVirtualAdjustment: false,
     });
   }
 
@@ -130,7 +308,11 @@ export function buildSessionCardData(
     usedCount,
     remaining,
     isExhausted,
+    realCount,
+    adjustmentDocsCount,
+    virtualAdjustmentCount,
     otherStatusLogs,
+    hiddenBeforeRenewalLogs,
   };
 }
 
@@ -142,8 +324,11 @@ export function buildSessionCardWaPayload(
 ): { url: string; message: string } {
   const displayName = (member.nickname || member.fullName || 'Ananda').trim();
   const filledLines = rows
-    .filter((r) => r.attendance !== null)
+    .filter((r) => r.rawStatus !== '')
     .map((r) => {
+      if (r.isAdjustment) {
+        return `${r.number}. ${ADJUSTMENT_MARKER}`;
+      }
       const notePart = r.notesText ? ` (${r.notesText})` : '';
       return `${r.number}. ${r.dayDateText} - ${r.slotText} - ${r.coachText} - ${r.statusText}${notePart}`;
     });
@@ -301,7 +486,6 @@ export async function downloadSessionCardPng(params: {
     { key: 'notes', label: 'Keterangan', width: tableW - (52 + 185 + 78 + 195 + 112), align: 'left' as const },
   ];
 
-  // Table header (deep navy)
   ctx.save();
   roundRectPath(ctx, padX, tableY, tableW, tableHeaderH + rows.length * rowH, 10);
   ctx.clip();
@@ -315,24 +499,18 @@ export async function downloadSessionCardPng(params: {
   let curX = padX;
   for (const col of colDefs) {
     ctx.textAlign = col.align;
-    const tx =
-      col.align === 'center'
-        ? curX + col.width / 2
-        : curX + 12;
+    const tx = col.align === 'center' ? curX + col.width / 2 : curX + 12;
     ctx.fillText(col.label, tx, tableY + tableHeaderH / 2);
     curX += col.width;
   }
 
-  // Table rows
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
     const ry = tableY + tableHeaderH + i * rowH;
 
-    // Alternating row tint matching reference card
-    ctx.fillStyle = i % 2 === 0 ? '#FFFFFF' : '#F2F7FC';
+    ctx.fillStyle = row.isAdjustment ? '#FFFBEB' : i % 2 === 0 ? '#FFFFFF' : '#F2F7FC';
     ctx.fillRect(padX, ry, tableW, rowH);
 
-    // Bottom divider
     ctx.strokeStyle = '#DCE6F1';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -340,7 +518,6 @@ export async function downloadSessionCardPng(params: {
     ctx.lineTo(padX + tableW, ry + rowH);
     ctx.stroke();
 
-    // Vertical column dividers + text
     let cx = padX;
     for (let c = 0; c < colDefs.length; c++) {
       const col = colDefs[c];
@@ -359,25 +536,28 @@ export async function downloadSessionCardPng(params: {
         ctx.textAlign = 'center';
         ctx.fillText(String(row.number), cx + col.width / 2, midY);
       } else if (col.key === 'date') {
-        ctx.fillStyle = '#1E293B';
-        ctx.font = '500 14px Inter, system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = row.isAdjustment ? '#92400E' : '#1E293B';
+        ctx.font = row.isAdjustment
+          ? 'italic 13px Inter, system-ui, -apple-system, sans-serif'
+          : '500 14px Inter, system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'left';
         ctx.fillText(truncateText(ctx, row.dayDateText, col.width - 20), cx + 12, midY);
       } else if (col.key === 'slot') {
-        ctx.fillStyle = '#1E293B';
+        ctx.fillStyle = row.isAdjustment ? '#92400E' : '#1E293B';
         ctx.font = '500 14px Inter, system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(truncateText(ctx, row.slotText, col.width - 12), cx + col.width / 2, midY);
       } else if (col.key === 'coach') {
-        ctx.fillStyle = '#1E293B';
-        ctx.font = '500 14px Inter, system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = row.isAdjustment ? '#92400E' : '#1E293B';
+        ctx.font = row.isAdjustment
+          ? 'italic 13px Inter, system-ui, -apple-system, sans-serif'
+          : '500 14px Inter, system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'left';
         ctx.fillText(truncateText(ctx, row.coachText, col.width - 20), cx + 12, midY);
       } else if (col.key === 'status') {
         if (row.rawStatus === 'Hadir') {
-          // Green checkmark circle + Hadir
           const iconX = cx + 26;
-          ctx.fillStyle = '#16A34A';
+          ctx.fillStyle = row.isAdjustment ? '#D97706' : '#16A34A';
           ctx.beginPath();
           ctx.arc(iconX, midY, 10, 0, Math.PI * 2);
           ctx.fill();
@@ -392,7 +572,7 @@ export async function downloadSessionCardPng(params: {
           ctx.lineTo(iconX + 4.4, midY - 3.2);
           ctx.stroke();
 
-          ctx.fillStyle = '#15803D';
+          ctx.fillStyle = row.isAdjustment ? '#B45309' : '#15803D';
           ctx.font = '700 14px Inter, system-ui, -apple-system, sans-serif';
           ctx.textAlign = 'left';
           ctx.fillText('Hadir', iconX + 16, midY);
@@ -408,8 +588,8 @@ export async function downloadSessionCardPng(params: {
           ctx.fillText(row.statusText, cx + col.width / 2, midY);
         }
       } else if (col.key === 'notes') {
-        ctx.fillStyle = '#475569';
-        ctx.font = '400 13px Inter, system-ui, -apple-system, sans-serif';
+        ctx.fillStyle = row.isAdjustment ? '#92400E' : '#475569';
+        ctx.font = '400 12px Inter, system-ui, -apple-system, sans-serif';
         ctx.textAlign = 'left';
         ctx.fillText(truncateText(ctx, row.notesText, col.width - 20), cx + 12, midY);
       }
@@ -419,13 +599,11 @@ export async function downloadSessionCardPng(params: {
   }
   ctx.restore();
 
-  // Outer border for table
   ctx.strokeStyle = '#CBD5E1';
   ctx.lineWidth = 1.2;
   roundRectPath(ctx, padX, tableY, tableW, tableHeaderH + rows.length * rowH, 10);
   ctx.stroke();
 
-  // Footer badge right-aligned
   const footerY = tableY + tableHeaderH + rows.length * rowH + 22;
   const badgeText = isExhausted
     ? `Sesi Habis ${totalQuota} dari ${totalQuota}`
@@ -466,7 +644,6 @@ export async function downloadSessionCardPng(params: {
   ctx.textBaseline = 'middle';
   ctx.fillText(badgeText, badgeX + badgePadL, footerY + badgeH / 2 + 0.5);
 
-  // Subtle summary on bottom left
   ctx.fillStyle = '#64748B';
   ctx.font = '500 13px Inter, system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'left';
@@ -476,11 +653,11 @@ export async function downloadSessionCardPng(params: {
     footerY + badgeH / 2 + 0.5
   );
 
-  // Trigger download
-  const slug = (member.fullName || 'siswa')
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '') || 'siswa';
+  const slug =
+    (member.fullName || 'siswa')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || 'siswa';
   const fileName = `kartu-pertemuan-${slug}.png`;
 
   await new Promise<void>((resolve, reject) => {

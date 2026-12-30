@@ -36,6 +36,7 @@ import {
 } from '../services/clubService';
 import { exportMembersCsv } from '../utils/exportCsv';
 import { detectDuplicateMembers } from '../utils/duplicateCheck';
+import { computeMemberSessionSummary } from '../utils/sessionCardExport';
 import {
   EmptyState,
   FieldLabel,
@@ -396,7 +397,8 @@ export function MembersView({
               <tbody className="divide-y divide-slate-100">
                 {filtered.map((m) => {
                   const nextLvl = getNextLevel(m.programLevel);
-                  const rem = Math.max(0, m.sessionQuota - m.sessionUsed);
+                  const summary = computeMemberSessionSummary(m, attendance);
+                  const rem = summary.remaining;
                   const dup = duplicateMap.get(m.id);
                   return (
                     <tr key={m.id} className={`hover:bg-slate-50/70 ${dup ? 'bg-amber-50/40' : ''}`}>
@@ -445,7 +447,7 @@ export function MembersView({
                           >
                             <ClipboardList className="w-3.5 h-3.5 shrink-0" />
                             <span>
-                              {m.sessionUsed}/{m.sessionQuota} (sisa {rem})
+                              {summary.usedCount}/{summary.totalQuota} (sisa {rem})
                             </span>
                           </button>
                         ) : isMonthlySppLevel(m.programLevel) ? (

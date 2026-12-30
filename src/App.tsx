@@ -199,9 +199,11 @@ function ClubApp() {
     if (results[10].status === 'fulfilled') setFeePackages(results[10].value);
     if (results[11].status === 'fulfilled') setGalleryVideos(results[11].value);
 
-    const anyFailed = results.some((r) => r.status === 'rejected');
-    if (anyFailed && results[0].status === 'rejected') {
-      setLoadError('Sebagian data belum bisa dimuat dari server. Periksa koneksi internet lalu tekan Muat Ulang.');
+    const failedPublic: string[] = [];
+    if (results[0].status === 'rejected') failedPublic.push('data anggota');
+    if (results[2].status === 'rejected') failedPublic.push('riwayat absensi');
+    if (failedPublic.length > 0) {
+      setLoadError(`Gagal memuat ${failedPublic.join(' dan ')} dari server. Periksa koneksi internet lalu tekan Muat Ulang.`);
     }
     setLoadingData(false);
   }, []);
@@ -241,6 +243,9 @@ function ClubApp() {
     if (regRes.status === 'fulfilled') setRegistrations(regRes.value);
     if (coachAccRes.status === 'fulfilled') setCoachAccounts(coachAccRes.value);
     if (honorRes.status === 'fulfilled') setCoachHonors(honorRes.value);
+    if (isAdmin && honorRes.status === 'rejected') {
+      setLoadError('Data honor pelatih belum bisa dimuat dari server. Periksa koneksi internet lalu tekan Muat Ulang.');
+    }
     setPrivateLoaded(true);
   }, [currentUser, isAdmin, isCoach]);
 
@@ -789,6 +794,7 @@ function ClubApp() {
                 <AttendanceView
                   members={members}
                   attendance={attendance}
+                  coachHonors={isAdmin ? coachHonors : []}
                   memberContacts={isAdmin ? memberContacts : {}}
                   coachAccounts={isAdmin ? coachAccounts : []}
                   coaches={coaches}
