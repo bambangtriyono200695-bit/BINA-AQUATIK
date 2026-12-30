@@ -804,6 +804,7 @@ function ClubApp() {
                 <AttendanceView
                   members={members}
                   attendance={attendance}
+                  schedules={schedules}
                   coachHonors={isAdmin ? coachHonors : []}
                   deletionLogs={isAdmin ? deletionLogs : []}
                   memberContacts={isAdmin ? memberContacts : {}}

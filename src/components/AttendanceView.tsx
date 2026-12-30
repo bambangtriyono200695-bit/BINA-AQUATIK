@@ -37,6 +37,7 @@ import {
   type Member,
   type MemberPrivateContact,
   type ProgramLevel,
+  type Schedule,
   type SessionSlot,
 } from '../types/club';
 import {
@@ -70,6 +71,7 @@ import { AttendanceAuditPanel } from './AttendanceAuditPanel';
 interface AttendanceViewProps {
   members: Member[];
   attendance: Attendance[];
+  schedules?: Schedule[];
   coachHonors?: CoachHonor[];
   deletionLogs?: AttendanceDeletionLog[];
   memberContacts?: Record<string, MemberPrivateContact>;
@@ -89,11 +91,64 @@ interface CoachOption {
   coachId: string;
   email: string;
   name: string;
+  assignedLevels?: ProgramLevel[];
+}
+
+const ID_DAYS_ORDER = ['minggu', 'senin', 'selasa', 'rabu', 'kamis', 'jumat', 'sabtu'];
+
+function scheduleMatchesDay(dayOfWeek: string, targetDayName: string): boolean {
+  const raw = (dayOfWeek || '').toLowerCase().trim();
+  const target = (targetDayName || '').toLowerCase().trim();
+  if (!raw || !target) return false;
+  if (raw.includes('setiap hari')) return true;
+  if (raw.includes(target)) return true;
+
+  const rangeMatch = raw.match(
+    /(minggu|senin|selasa|rabu|kamis|jumat|sabtu)\s*(?:[-–—]|s\/?d\.?|sampai|hingga)\s*(minggu|senin|selasa|rabu|kamis|jumat|sabtu)/
+  );
+  if (rangeMatch) {
+    const startIdx = ID_DAYS_ORDER.indexOf(rangeMatch[1]);
+    const endIdx = ID_DAYS_ORDER.indexOf(rangeMatch[2]);
+    const targetIdx = ID_DAYS_ORDER.indexOf(target);
+    if (startIdx >= 0 && endIdx >= 0 && targetIdx >= 0) {
+      if (startIdx <= endIdx) {
+        return targetIdx >= startIdx && targetIdx <= endIdx;
+      }
+      return targetIdx >= startIdx || targetIdx <= endIdx;
+    }
+  }
+  return false;
+}
+
+function slotFromStartTime(startTime: string): SessionSlot {
+  const match = (startTime || '').trim().match(/^(\d{1,2})[:.]/);
+  const hour = match ? parseInt(match[1], 10) : 15;
+  if (hour < 12) return 'Pagi';
+  if (hour < 15) return 'Siang';
+  if (hour < 18) return 'Sore';
+  return 'Malam';
+}
+
+function inferSlotFromSchedule(
+  schedules: Schedule[],
+  dateStr: string,
+  level: ProgramLevel
+): SessionSlot {
+  if (!schedules.length || !dateStr) return 'Sore';
+  const dayName = getDayNameID(dateStr);
+  const dayMatches = schedules.filter((s) => scheduleMatchesDay(s.dayOfWeek, dayName));
+  if (dayMatches.length === 0) return 'Sore';
+  const exact = dayMatches.find((s) => s.programLevel === level);
+  if (exact) return slotFromStartTime(exact.startTime);
+  const allLevel = dayMatches.find((s) => s.programLevel === 'Semua Level');
+  if (allLevel) return slotFromStartTime(allLevel.startTime);
+  return 'Sore';
 }
 
 export function AttendanceView({
   members,
   attendance,
+  schedules = [],
   coachHonors = [],
   deletionLogs = [],
   memberContacts = {},
@@ -135,81 +190,153 @@ export function AttendanceView({
     isCoachOnly && assignedLevels && assignedLevels.filter((lvl) => lvl !== 'Lanjutan').length > 0
   );
 
-  // Build coach selector options
+  // Build coach selector options merged with biodata assignedLevels
   const coachOptions = useMemo<CoachOption[]>(() => {
     const opts: CoachOption[] = [];
     const seenNames = new Set<string>();
     const seenEmails = new Set<string>();
-
-    if (isCoachOnly && coachEmail) {
-      const cleanEmail = coachEmail.trim().toLowerCase();
-      const myName = coachDisplayName || 'Pelatih';
-      opts.push({
-        value: cleanEmail,
-        coachId: coachId || cleanEmail,
-        email: cleanEmail,
-        name: myName,
-      });
-      seenEmails.add(cleanEmail);
-      seenNames.add(myName.toLowerCase());
+    const coachByName = new Map<string, Coach>();
+    for (const c of coaches) {
+      coachByName.set(c.name.trim().toLowerCase(), c);
     }
 
-    if (!isCoachOnly) {
-      const loggedEmail = (coachEmail || '').trim().toLowerCase();
-      for (const acc of coachAccounts) {
-        const cleanEmail = acc.email.trim().toLowerCase();
-        if (!cleanEmail || seenEmails.has(cleanEmail)) continue;
-        opts.push({
-          value: cleanEmail,
-          coachId: cleanEmail === loggedEmail && coachId ? coachId : acc.id || cleanEmail,
-          email: cleanEmail,
-          name: acc.name,
-        });
-        seenEmails.add(cleanEmail);
-        seenNames.add(acc.name.toLowerCase());
+    const resolveLevels = (
+      name: string,
+      accountLevels?: ProgramLevel[]
+    ): ProgramLevel[] | undefined => {
+      const bio = coachByName.get(name.trim().toLowerCase());
+      if (bio?.assignedLevels && bio.assignedLevels.length > 0) {
+        return bio.assignedLevels;
       }
+      if (accountLevels && accountLevels.length > 0) {
+        return accountLevels;
+      }
+      return undefined;
+    };
+
+    const loggedEmail = (coachEmail || '').trim().toLowerCase();
+    const loggedName = (coachDisplayName || '').trim();
+
+    if (isCoachOnly) {
+      const myName = loggedName || 'Pelatih';
+      const myBio = coachByName.get(myName.toLowerCase());
+      opts.push({
+        value: loggedEmail || `name::${myName}`,
+        coachId: coachId || loggedEmail || myBio?.id || `coach_${myName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        email: loggedEmail,
+        name: myName,
+        assignedLevels: resolveLevels(myName, assignedLevels),
+      });
+      return opts;
+    }
+
+    // Admin: include all coach accounts first (with biodata assignedLevels)
+    for (const acc of coachAccounts) {
+      const cleanEmail = acc.email.trim().toLowerCase();
+      if (!cleanEmail || seenEmails.has(cleanEmail)) continue;
+      opts.push({
+        value: cleanEmail,
+        coachId: cleanEmail === loggedEmail && coachId ? coachId : acc.id || cleanEmail,
+        email: cleanEmail,
+        name: acc.name,
+        assignedLevels: resolveLevels(acc.name, acc.assignedLevels),
+      });
+      seenEmails.add(cleanEmail);
+      seenNames.add(acc.name.trim().toLowerCase());
+    }
+
+    // Guarantee logged-in admin is always present in coachOptions (default initial selection)
+    if (loggedEmail && !seenEmails.has(loggedEmail)) {
+      const adminName = loggedName || 'Admin';
+      const matchedBio =
+        coachByName.get(adminName.toLowerCase()) ||
+        coaches.find(
+          (c) =>
+            adminName.length >= 3 &&
+            (c.name.toLowerCase().includes(adminName.toLowerCase()) ||
+              adminName.toLowerCase().includes(c.name.toLowerCase()))
+        );
+      opts.unshift({
+        value: loggedEmail,
+        coachId: coachId || matchedBio?.id || loggedEmail,
+        email: loggedEmail,
+        name: matchedBio ? matchedBio.name : adminName,
+        assignedLevels: matchedBio?.assignedLevels && matchedBio.assignedLevels.length > 0
+          ? matchedBio.assignedLevels
+          : undefined,
+      });
+      seenEmails.add(loggedEmail);
+      seenNames.add((matchedBio ? matchedBio.name : adminName).trim().toLowerCase());
     }
 
     for (const c of coaches) {
-      if (seenNames.has(c.name.toLowerCase())) continue;
+      const lower = c.name.trim().toLowerCase();
+      if (seenNames.has(lower)) continue;
       opts.push({
         value: `name::${c.name}`,
-        coachId: c.id || `coach_${c.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
+        coachId: c.id || `coach_${lower.replace(/[^a-z0-9]+/g, '_')}`,
         email: '',
         name: c.name,
+        assignedLevels: c.assignedLevels && c.assignedLevels.length > 0 ? c.assignedLevels : undefined,
       });
-      seenNames.add(c.name.toLowerCase());
+      seenNames.add(lower);
     }
 
     if (opts.length === 0) {
-      const cleanEmail = coachEmail ? coachEmail.trim().toLowerCase() : '';
+      const fallbackName = loggedName || 'Pelatih';
       opts.push({
-        value: cleanEmail || 'name::Pelatih',
-        coachId: coachId || cleanEmail || 'pelatih',
-        email: cleanEmail,
-        name: coachDisplayName || 'Pelatih',
+        value: loggedEmail || `name::${fallbackName}`,
+        coachId: coachId || loggedEmail || 'pelatih',
+        email: loggedEmail,
+        name: fallbackName,
       });
     }
     return opts;
-  }, [isCoachOnly, coachId, coachEmail, coachDisplayName, coachAccounts, coaches]);
+  }, [isCoachOnly, coachId, coachEmail, coachDisplayName, coachAccounts, coaches, assignedLevels]);
 
   const defaultCoachOption = useMemo<CoachOption>(() => {
-    if (isCoachOnly && coachEmail) {
-      const clean = coachEmail.trim().toLowerCase();
-      return coachOptions.find((o) => o.email === clean) || coachOptions[0];
+    const cleanEmail = (coachEmail || '').trim().toLowerCase();
+    const cleanName = (coachDisplayName || '').trim().toLowerCase();
+    if (cleanEmail) {
+      const byEmail = coachOptions.find((o) => o.email === cleanEmail);
+      if (byEmail) return byEmail;
+    }
+    if (cleanName) {
+      const byName = coachOptions.find((o) => o.name.trim().toLowerCase() === cleanName);
+      if (byName) return byName;
     }
     return coachOptions[0];
-  }, [isCoachOnly, coachEmail, coachOptions]);
+  }, [coachEmail, coachDisplayName, coachOptions]);
+
+  const getCoachOptionsForLevel = (level: ProgramLevel): CoachOption[] => {
+    if (isCoachOnly) {
+      return [defaultCoachOption];
+    }
+    const filtered = coachOptions.filter(
+      (o) => o.assignedLevels && o.assignedLevels.length > 0 && o.assignedLevels.includes(level)
+    );
+    return filtered.length > 0 ? filtered : coachOptions;
+  };
+
+  const getDefaultCoachForLevel = (level: ProgramLevel): CoachOption => {
+    if (isCoachOnly) return defaultCoachOption;
+    const opts = getCoachOptionsForLevel(level);
+    return opts.find((o) => o.value === defaultCoachOption.value) || opts[0];
+  };
 
   const resolveCoachOption = (val: string): CoachOption => {
+    if (isCoachOnly) return defaultCoachOption;
     return coachOptions.find((o) => o.value === val) || defaultCoachOption;
   };
 
   // Daily Batch Attendance state
-  const [batchDate, setBatchDate] = useState(new Date().toISOString().slice(0, 10));
-  const [batchSlot, setBatchSlot] = useState<SessionSlot>('Sore');
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const [batchDate, setBatchDate] = useState(todayIso);
   const [batchLevel, setBatchLevel] = useState<ProgramLevel>(allowedLevels[0] || 'Pemula');
-  const [statusMap, setStatusMap] = useState<Record<string, AttendanceStatus>>({});
+  const [batchSlot, setBatchSlot] = useState<SessionSlot>(() =>
+    inferSlotFromSchedule(schedules, todayIso, allowedLevels[0] || 'Pemula')
+  );
+  const [statusMap, setStatusMap] = useState<Record<string, AttendanceStatus | ''>>({});
   const [coachValMap, setCoachValMap] = useState<Record<string, string>>({});
   const [noteMap, setNoteMap] = useState<Record<string, string>>({});
   const [batchBusy, setBatchBusy] = useState(false);
@@ -222,8 +349,10 @@ export function AttendanceView({
   // Single-record add modal state
   const [selectedMemberId, setSelectedMemberId] = useState(members[0]?.id || '');
   const [entryClassLevel, setEntryClassLevel] = useState<ProgramLevel>(allowedLevels[0] || 'Reguler');
-  const [sessionDate, setSessionDate] = useState(new Date().toISOString().slice(0, 10));
-  const [sessionSlot, setSessionSlot] = useState<SessionSlot>('Sore');
+  const [sessionDate, setSessionDate] = useState(todayIso);
+  const [sessionSlot, setSessionSlot] = useState<SessionSlot>(() =>
+    inferSlotFromSchedule(schedules, todayIso, allowedLevels[0] || 'Reguler')
+  );
   const [status, setStatus] = useState<AttendanceStatus>('Hadir');
   const [singleCoachVal, setSingleCoachVal] = useState(defaultCoachOption.value);
   const [materialCovered, setMaterialCovered] = useState(BEGINNER_MATERIALS[0]);
@@ -274,6 +403,11 @@ export function AttendanceView({
       setBatchLevel(allowedLevels[0]);
     }
   }, [allowedLevels, batchLevel]);
+
+  // Rule 4: Automatically align initial session slot with the class schedule for that day
+  useEffect(() => {
+    setBatchSlot(inferSlotFromSchedule(schedules, batchDate, batchLevel));
+  }, [schedules, batchDate, batchLevel]);
 
   const scopedMembers = useMemo(
     () =>
@@ -349,16 +483,49 @@ export function AttendanceView({
     );
   }, [batchMembers, memberSearch]);
 
-  // Pre-fill status, coach, and notes from existing attendance on the selected date, slot & class
+  const batchCoachOptions = useMemo(
+    () => getCoachOptionsForLevel(batchLevel),
+    [batchLevel, isCoachOnly, coachOptions, defaultCoachOption]
+  );
+
+  const defaultBatchCoach = useMemo(
+    () =>
+      isCoachOnly
+        ? defaultCoachOption
+        : batchCoachOptions.find((o) => o.value === defaultCoachOption.value) || batchCoachOptions[0],
+    [isCoachOnly, batchCoachOptions, defaultCoachOption]
+  );
+
+  const singleCoachOptions = useMemo(
+    () => getCoachOptionsForLevel(entryClassLevel),
+    [entryClassLevel, isCoachOnly, coachOptions, defaultCoachOption]
+  );
+
+  const editCoachOptions = useMemo(() => {
+    if (!editingAtt) return coachOptions;
+    const base = getCoachOptionsForLevel(editingAtt.programLevel);
+    if (isCoachOnly) return base;
+    // Keep existing record's coach selectable so editing doesn't silently switch coach
+    const currentOpt = coachOptions.find((o) => o.value === editCoachVal);
+    if (currentOpt && !base.some((o) => o.value === currentOpt.value)) {
+      return [currentOpt, ...base];
+    }
+    return base;
+  }, [editingAtt, editCoachVal, isCoachOnly, coachOptions, defaultCoachOption]);
+
+  // Pre-fill status, coach, and notes from existing attendance on the selected date, slot & class.
+  // Rule 3: Students without an existing record start UNSELECTED (''), never 'Alfa'.
   useEffect(() => {
-    const nextStatus: Record<string, AttendanceStatus> = {};
+    const nextStatus: Record<string, AttendanceStatus | ''> = {};
     const nextCoach: Record<string, string> = {};
     const nextNotes: Record<string, string> = {};
 
     for (const m of batchMembers) {
       const existing = findExistingForSession(m.id, batchDate, batchSlot, batchLevel);
-      nextStatus[m.id] = existing ? existing.status : 'Alfa';
-      if (existing) {
+      nextStatus[m.id] = existing ? existing.status : '';
+      if (isCoachOnly) {
+        nextCoach[m.id] = defaultCoachOption.value;
+      } else if (existing) {
         const existingEmail = (existing.coachEmail || '').trim().toLowerCase();
         const matchByEmail = existingEmail
           ? coachOptions.find((o) => o.email === existingEmail)
@@ -366,16 +533,16 @@ export function AttendanceView({
         const matchByName = coachOptions.find(
           (o) => o.name.toLowerCase() === existing.coachName.toLowerCase()
         );
-        nextCoach[m.id] = (matchByEmail || matchByName || defaultCoachOption).value;
+        nextCoach[m.id] = (matchByEmail || matchByName || defaultBatchCoach).value;
       } else {
-        nextCoach[m.id] = defaultCoachOption.value;
+        nextCoach[m.id] = defaultBatchCoach.value;
       }
       nextNotes[m.id] = existing?.notes || '';
     }
     setStatusMap(nextStatus);
     setCoachValMap(nextCoach);
     setNoteMap(nextNotes);
-  }, [batchMembers, attendance, batchDate, batchSlot, batchLevel, coachOptions, defaultCoachOption]);
+  }, [batchMembers, attendance, batchDate, batchSlot, batchLevel, coachOptions, defaultCoachOption, defaultBatchCoach, isCoachOnly]);
 
   const selectedMember = useMemo(
     () =>
@@ -491,6 +658,7 @@ export function AttendanceView({
   );
 
   const presentCount = batchMembers.filter((m) => statusMap[m.id] === 'Hadir').length;
+  const selectedBatchCount = batchMembers.filter((m) => Boolean(statusMap[m.id])).length;
   const activeScheme = getHonorSchemeForLevel(batchLevel);
   const activeRate = honorRates?.[batchLevel] ?? DEFAULT_HONOR_RATES[batchLevel] ?? 0;
 
@@ -505,16 +673,25 @@ export function AttendanceView({
 
   const handleSaveBatch = async () => {
     if (batchBusy || inFlightRef.current || batchMembers.length === 0) return;
+    // Rule 3: Only save students whose status was explicitly selected (or marked Alpa via button)
+    const selectedMembers = batchMembers.filter((m) => Boolean(statusMap[m.id]));
+    if (selectedMembers.length === 0) {
+      setFeedback({
+        type: 'warning',
+        text: 'Belum ada siswa yang dipilih. Pilih status Hadir/Izin/Sakit/Alpa pada siswa yang akan dicatat terlebih dahulu.',
+      });
+      return;
+    }
     inFlightRef.current = true;
     setBatchBusy(true);
     setFeedback(null);
     try {
-      const entries = batchMembers.map((m) => {
-        const chosen = resolveCoachOption(coachValMap[m.id] || defaultCoachOption.value);
+      const entries = selectedMembers.map((m) => {
+        const chosen = resolveCoachOption(coachValMap[m.id] || defaultBatchCoach.value);
         const existing = findExistingForSession(m.id, batchDate, batchSlot, batchLevel);
         return {
           member: m,
-          status: statusMap[m.id] || 'Alfa',
+          status: statusMap[m.id] as AttendanceStatus,
           coachId: chosen.coachId || (isCoachOnly ? coachId : undefined),
           coachEmail: chosen.email,
           coachName: chosen.name,
@@ -561,12 +738,12 @@ export function AttendanceView({
       if (res.duplicateWarnings.length > 0) {
         setFeedback({
           type: 'warning',
-          text: `Tersimpan & terkonfirmasi server (${res.presentCount}/${res.savedCount} hadir). Peringatan duplikat: ${res.duplicateWarnings.join(' · ')}.${proofLines ? ` Bukti: ${proofLines}${extraProof}.` : ''}${quotaNote}`,
+          text: `Tersimpan & terkonfirmasi server (${res.presentCount} hadir dari ${res.savedCount} catatan). Peringatan duplikat: ${res.duplicateWarnings.join(' · ')}.${proofLines ? ` Bukti: ${proofLines}${extraProof}.` : ''}${quotaNote}`,
         });
       } else {
         setFeedback({
           type: 'success',
-          text: `Tersimpan & terkonfirmasi server! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount}/${res.savedCount} hadir.${proofLines ? ` Bukti: ${proofLines}${extraProof}.` : ''}${quotaNote}`,
+          text: `Tersimpan & terkonfirmasi server! Kelas ${batchLevel} (${getDayNameID(batchDate)}, ${formatDateID(batchDate)} · Sesi ${batchSlot}): ${res.presentCount} hadir dari ${res.savedCount} catatan.${proofLines ? ` Bukti: ${proofLines}${extraProof}.` : ''}${quotaNote}`,
         });
       }
       await onRefreshData();
@@ -581,8 +758,8 @@ export function AttendanceView({
     }
   };
 
-  const handleToggleAllStatus = (st: AttendanceStatus) => {
-    const next: Record<string, AttendanceStatus> = {};
+  const handleToggleAllStatus = (st: AttendanceStatus | '') => {
+    const next: Record<string, AttendanceStatus | ''> = {};
     for (const m of batchMembers) {
       next[m.id] = st;
     }
@@ -593,11 +770,9 @@ export function AttendanceView({
     const target = memberId || scopedMembers[0]?.id || '';
     setSelectedMemberId(target);
     const found = scopedMembers.find((m) => m.id === target);
-    setEntryClassLevel(
-      found && found.programLevel !== 'Lanjutan'
-        ? found.programLevel
-        : batchLevel
-    );
+    const targetLevel =
+      found && found.programLevel !== 'Lanjutan' ? found.programLevel : batchLevel;
+    setEntryClassLevel(targetLevel);
     const nextIdx = found ? found.sessionUsed % BEGINNER_MATERIALS.length : 0;
     setMaterialCovered(
       found && isPackageLevel(found.programLevel)
@@ -605,9 +780,9 @@ export function AttendanceView({
         : 'Program Daya Tahan & Teknik Renang'
     );
     setSessionDate(batchDate);
-    setSessionSlot(batchSlot);
+    setSessionSlot(inferSlotFromSchedule(schedules, batchDate, targetLevel));
     setStatus('Hadir');
-    setSingleCoachVal(defaultCoachOption.value);
+    setSingleCoachVal(getDefaultCoachForLevel(targetLevel).value);
     setNotes('');
     setModalError(null);
     setModalOpen(true);
@@ -686,14 +861,18 @@ export function AttendanceView({
     setEditingAtt(att);
     setEditStatus(att.status);
     setEditSlot(att.sessionSlot || 'Sore');
-    const existingEmail = (att.coachEmail || '').trim().toLowerCase();
-    const matchByEmail = existingEmail
-      ? coachOptions.find((o) => o.email === existingEmail)
-      : undefined;
-    const matchByName = coachOptions.find(
-      (o) => o.name.toLowerCase() === att.coachName.toLowerCase()
-    );
-    setEditCoachVal((matchByEmail || matchByName || defaultCoachOption).value);
+    if (isCoachOnly) {
+      setEditCoachVal(defaultCoachOption.value);
+    } else {
+      const existingEmail = (att.coachEmail || '').trim().toLowerCase();
+      const matchByEmail = existingEmail
+        ? coachOptions.find((o) => o.email === existingEmail)
+        : undefined;
+      const matchByName = coachOptions.find(
+        (o) => o.name.toLowerCase() === att.coachName.toLowerCase()
+      );
+      setEditCoachVal((matchByEmail || matchByName || getDefaultCoachForLevel(att.programLevel)).value);
+    }
     setEditNotes(att.notes || '');
     setEditError(null);
   };
@@ -1100,7 +1279,8 @@ export function AttendanceView({
               </div>
               <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2">
                 <span className="font-semibold text-slate-700 tabular-nums">
-                  Hadir: <span className="text-emerald-700">{presentCount}</span> / {batchMembers.length} anak
+                  Hadir: <span className="text-emerald-700">{presentCount}</span> · Dipilih:{' '}
+                  <span className="text-sky-700">{selectedBatchCount}</span> / {batchMembers.length} anak
                   {memberSearch.trim() ? ` (tampil ${visibleBatchMembers.length})` : ''}
                 </span>
                 <button
@@ -1110,9 +1290,18 @@ export function AttendanceView({
                 >
                   Semua Hadir
                 </button>
+                {!isCoachOnly && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleAllStatus('Alfa')}
+                    className="px-2.5 py-1 text-xs font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 rounded-md cursor-pointer"
+                  >
+                    Tandai Semua Alpa
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => handleToggleAllStatus('Alfa')}
+                  onClick={() => handleToggleAllStatus('')}
                   className="px-2.5 py-1 text-xs font-medium text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-md cursor-pointer"
                 >
                   Kosongkan
@@ -1127,9 +1316,21 @@ export function AttendanceView({
                 </div>
               ) : (
                 visibleBatchMembers.map((m) => {
-                const st = statusMap[m.id] || 'Alfa';
+                const st = statusMap[m.id] || '';
                 const isPresent = st === 'Hadir';
                 const rem = m.sessionQuota > 0 ? getMemberSummary(m).remaining : null;
+                const rowCoachVal = isCoachOnly
+                  ? defaultCoachOption.value
+                  : coachValMap[m.id] || defaultBatchCoach.value;
+                const rowCoachOpts =
+                  !isCoachOnly && !batchCoachOptions.some((o) => o.value === rowCoachVal)
+                    ? [
+                        ...(coachOptions.find((o) => o.value === rowCoachVal)
+                          ? [coachOptions.find((o) => o.value === rowCoachVal)!]
+                          : []),
+                        ...batchCoachOptions,
+                      ]
+                    : batchCoachOptions;
                 return (
                   <div
                     key={m.id}
@@ -1144,7 +1345,7 @@ export function AttendanceView({
                         onChange={(e) =>
                           setStatusMap((prev) => ({
                             ...prev,
-                            [m.id]: e.target.checked ? 'Hadir' : 'Alfa',
+                            [m.id]: e.target.checked ? 'Hadir' : '',
                           }))
                         }
                         className="w-5 h-5 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500 shrink-0"
@@ -1154,9 +1355,13 @@ export function AttendanceView({
                           {m.fullName}
                         </p>
                         <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 tabular-nums">
-                          <span className={`font-semibold ${statusTextColor(st)}`}>
-                            {st === 'Alfa' ? 'Tidak Hadir' : st}
-                          </span>
+                          {st ? (
+                            <span className={`font-semibold ${statusTextColor(st)}`}>
+                              {st === 'Alfa' ? 'Tidak Hadir' : st}
+                            </span>
+                          ) : (
+                            <span className="font-medium text-slate-400">Belum dipilih</span>
+                          )}
                           {rem !== null ? (
                             rem <= 2 ? (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[10px] font-bold">
@@ -1181,11 +1386,12 @@ export function AttendanceView({
                         onChange={(e) =>
                           setStatusMap((prev) => ({
                             ...prev,
-                            [m.id]: e.target.value as AttendanceStatus,
+                            [m.id]: e.target.value as AttendanceStatus | '',
                           }))
                         }
                         className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
                       >
+                        <option value="">— Pilih status —</option>
                         {ATTENDANCE_STATUSES.map((opt) => (
                           <option key={opt} value={opt}>
                             {opt === 'Alfa' ? 'Alpa' : opt}
@@ -1196,7 +1402,8 @@ export function AttendanceView({
 
                     <div className="lg:col-span-3">
                       <select
-                        value={coachValMap[m.id] || defaultCoachOption.value}
+                        value={rowCoachVal}
+                        disabled={isCoachOnly}
                         aria-label={`Coach pengajar ${m.fullName}`}
                         onChange={(e) =>
                           setCoachValMap((prev) => ({
@@ -1204,9 +1411,9 @@ export function AttendanceView({
                             [m.id]: e.target.value,
                           }))
                         }
-                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                        className="w-full px-2.5 py-1.5 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600 disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed"
                       >
-                        {coachOptions.map((opt) => (
+                        {rowCoachOpts.map((opt) => (
                           <option key={opt.value} value={opt.value}>
                             {opt.name}
                           </option>
@@ -1248,7 +1455,7 @@ export function AttendanceView({
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1">
               <p className="text-[11px] text-slate-500">
-                Hanya status <strong>Hadir</strong> yang dihitung honor &amp; memotong paket. Izin, Sakit, dan Alpa tidak dihitung.
+                Hanya siswa yang statusnya dipilih yang disimpan (belum dipilih tidak dicatat sebagai Alpa). Hanya <strong>Hadir</strong> yang dihitung honor &amp; memotong paket.
               </p>
               <button
                 type="button"
@@ -1665,7 +1872,10 @@ export function AttendanceView({
                 const found = scopedMembers.find((m) => m.id === e.target.value);
                 if (found) {
                   if (found.programLevel !== 'Lanjutan') {
-                    setEntryClassLevel(found.programLevel);
+                    const nextLevel = found.programLevel;
+                    setEntryClassLevel(nextLevel);
+                    setSessionSlot(inferSlotFromSchedule(schedules, sessionDate, nextLevel));
+                    setSingleCoachVal(getDefaultCoachForLevel(nextLevel).value);
                   }
                   if (isPackageLevel(found.programLevel)) {
                     setMaterialCovered(BEGINNER_MATERIALS[found.sessionUsed % BEGINNER_MATERIALS.length]);
@@ -1690,7 +1900,12 @@ export function AttendanceView({
             <FieldLabel required>Kelas Sesi (untuk absensi &amp; tarif honor)</FieldLabel>
             <select
               value={entryClassLevel}
-              onChange={(e) => setEntryClassLevel(e.target.value as ProgramLevel)}
+              onChange={(e) => {
+                const nextLevel = e.target.value as ProgramLevel;
+                setEntryClassLevel(nextLevel);
+                setSessionSlot(inferSlotFromSchedule(schedules, sessionDate, nextLevel));
+                setSingleCoachVal(getDefaultCoachForLevel(nextLevel).value);
+              }}
               className={inputClass}
             >
               {allowedLevels.map((lvl) => (
@@ -1714,7 +1929,11 @@ export function AttendanceView({
                 type="date"
                 required
                 value={sessionDate}
-                onChange={(e) => setSessionDate(e.target.value)}
+                onChange={(e) => {
+                  const nextDate = e.target.value;
+                  setSessionDate(nextDate);
+                  setSessionSlot(inferSlotFromSchedule(schedules, nextDate, entryClassLevel));
+                }}
                 className={inputClass}
               />
             </div>
@@ -1749,11 +1968,12 @@ export function AttendanceView({
           <div>
             <FieldLabel required>Coach Pengajar</FieldLabel>
             <select
-              value={singleCoachVal}
+              value={isCoachOnly ? defaultCoachOption.value : singleCoachVal}
+              disabled={isCoachOnly}
               onChange={(e) => setSingleCoachVal(e.target.value)}
-              className={inputClass}
+              className={`${inputClass} disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed`}
             >
-              {coachOptions.map((opt) => (
+              {singleCoachOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.name}
                 </option>
@@ -1850,11 +2070,12 @@ export function AttendanceView({
           <div>
             <FieldLabel required>Coach Pengajar</FieldLabel>
             <select
-              value={editCoachVal}
+              value={isCoachOnly ? defaultCoachOption.value : editCoachVal}
+              disabled={isCoachOnly}
               onChange={(e) => setEditCoachVal(e.target.value)}
-              className={inputClass}
+              className={`${inputClass} disabled:bg-slate-100 disabled:text-slate-600 disabled:cursor-not-allowed`}
             >
-              {coachOptions.map((opt) => (
+              {editCoachOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>
                   {opt.name}
                 </option>
