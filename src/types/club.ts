@@ -247,6 +247,28 @@ export interface Registration {
   updatedAt?: Timestamp | null;
 }
 
+export interface AttendanceDeletionLog {
+  id: string;
+  action: 'delete_manual_row';
+  memberId: string;
+  memberCode: string;
+  memberName: string;
+  programLevel: ProgramLevel;
+  deletedDocId: string;
+  rowKind: 'manual' | 'adjustment' | 'virtual_adjustment';
+  sessionDate: string;
+  sessionSlot: string;
+  coachName: string;
+  notes: string;
+  deletedByEmail: string;
+  deletedByName: string;
+  deletedByUid: string;
+  prevUsed: number;
+  nextUsed: number;
+  sessionQuota: number;
+  deletedAt?: Timestamp | null;
+}
+
 export interface ClubMeta {
   clubName: string;
   poolAddress: string;

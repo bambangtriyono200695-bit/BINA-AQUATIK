@@ -6,6 +6,7 @@ import {
   MessageCircle,
   Pencil,
   Save,
+  Trash2,
   X,
 } from 'lucide-react';
 import {
@@ -20,6 +21,7 @@ import {
   type SessionSlot,
 } from '../types/club';
 import {
+  deleteManualSessionCardEntry,
   fetchMemberPrivateContact,
   formatFriendlyError,
   materializeAdjustmentRowsForMember,
@@ -40,6 +42,9 @@ interface SessionCardModalProps {
   coaches?: Coach[];
   memberContacts?: Record<string, MemberPrivateContact>;
   isCoachOnly?: boolean;
+  actorEmail?: string;
+  actorName?: string;
+  actorUid?: string;
   onSaved?: () => Promise<void>;
   onClose: () => void;
 }
@@ -50,6 +55,9 @@ export function SessionCardModal({
   coaches = [],
   memberContacts = {},
   isCoachOnly = false,
+  actorEmail = '',
+  actorName = 'Admin',
+  actorUid = '',
   onSaved,
   onClose,
 }: SessionCardModalProps) {
@@ -71,6 +79,11 @@ export function SessionCardModal({
   const [editMsg, setEditMsg] = useState<string | null>(null);
   const [editErr, setEditErr] = useState<string | null>(null);
 
+  // Admin-only delete confirmation state
+  const [confirmDeleteRow, setConfirmDeleteRow] = useState<SessionCardRow | null>(null);
+  const [deletingRow, setDeletingRow] = useState(false);
+  const [deleteErr, setDeleteErr] = useState<string | null>(null);
+
   const cardData = useMemo(
     () => (member ? buildSessionCardData(member, attendance) : null),
     [member, attendance]
@@ -81,6 +94,8 @@ export function SessionCardModal({
     setDownloadMsg(null);
     setDownloadErr(null);
     setEditingRow(null);
+    setConfirmDeleteRow(null);
+    setDeleteErr(null);
     setEditMsg(null);
     setEditErr(null);
     if (!member) {
@@ -205,6 +220,38 @@ export function SessionCardModal({
       setEditErr(`Gagal menyimpan, coba lagi. (${formatFriendlyError(err, 'Gagal menyimpan catatan pertemuan')})`);
     } finally {
       setSavingRow(false);
+    }
+  };
+
+  const handleConfirmDeleteRow = async () => {
+    if (isCoachOnly || !confirmDeleteRow || !confirmDeleteRow.isDeletable || deletingRow) return;
+    setDeletingRow(true);
+    setDeleteErr(null);
+    setEditErr(null);
+    setEditMsg(null);
+    try {
+      const res = await deleteManualSessionCardEntry({
+        member,
+        existing: confirmDeleteRow.attendance,
+        isVirtualAdjustment: confirmDeleteRow.isVirtualAdjustment,
+        deletedByEmail: actorEmail,
+        deletedByName: actorName,
+        deletedByUid: actorUid,
+      });
+      setConfirmDeleteRow(null);
+      setEditingRow(null);
+      setEditMsg(
+        `Baris manual berhasil dihapus & tercatat di Audit Bermasalah. Jumlah pertemuan ${member.fullName} menjadi ${res.nextUsed} dari ${totalQuota}. Honor pelatih tidak berubah.`
+      );
+      if (onSaved) {
+        await onSaved();
+      }
+    } catch (err) {
+      setDeleteErr(
+        `Gagal menghapus catatan, data tidak berubah. (${formatFriendlyError(err, 'Coba lagi beberapa saat')})`
+      );
+    } finally {
+      setDeletingRow(false);
     }
   };
 
@@ -539,25 +586,114 @@ export function SessionCardModal({
               </p>
             )}
 
-            <div className="flex justify-end gap-2 pt-1">
+            {!editingRow.isDeletable && editingRow.attendance && (
+              <p className="text-[11px] text-slate-500 bg-white/80 border border-slate-200 rounded-lg px-3 py-2">
+                Baris ini adalah catatan absensi pelatih atau hasil pencocokan honor lama, sehingga tidak bisa dihapus dari kartu siswa.
+              </p>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div>
+                {editingRow.isDeletable && (
+                  <button
+                    type="button"
+                    disabled={savingRow || deletingRow}
+                    onClick={() => {
+                      setDeleteErr(null);
+                      setConfirmDeleteRow(editingRow);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Hapus Catatan
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={savingRow || deletingRow}
+                  onClick={() => setEditingRow(null)}
+                  className={secondaryBtnClass}
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingRow || deletingRow}
+                  className={primaryBtnClass}
+                >
+                  <Save className="w-4 h-4" />
+                  {savingRow ? 'Menyimpan...' : 'Simpan Catatan'}
+                </button>
+              </div>
+            </div>
+          </form>
+        )}
+
+        {/* Admin-only Delete Confirmation Box */}
+        {!isCoachOnly && confirmDeleteRow && (
+          <div className="bg-rose-50 border border-rose-300 rounded-xl p-4 space-y-3">
+            <div className="space-y-1">
+              <h4 className="text-sm font-bold text-rose-900">
+                Konfirmasi Hapus Baris Manual
+              </h4>
+              <p className="text-xs text-rose-900/90">
+                Periksa detail baris berikut sebelum menghapus. Tindakan ini akan dicatat di tab <strong>Audit Bermasalah</strong> dan <strong>tidak mengubah honor pelatih</strong>.
+              </p>
+            </div>
+            <div className="bg-white border border-rose-200 rounded-lg p-3 text-xs text-slate-800 grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+              <p>
+                <span className="text-slate-500">Nama siswa:</span>{' '}
+                <strong>{member.fullName}</strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Tanggal:</span>{' '}
+                <strong>{confirmDeleteRow.dayDateText || 'Belum diisi'}</strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Sesi:</span>{' '}
+                <strong>{confirmDeleteRow.slotText || '-'}</strong>
+              </p>
+              <p>
+                <span className="text-slate-500">Nama pelatih:</span>{' '}
+                <strong>{confirmDeleteRow.coachText || 'Belum dilengkapi'}</strong>
+              </p>
+              {confirmDeleteRow.notesText && (
+                <p className="sm:col-span-2">
+                  <span className="text-slate-500">Keterangan:</span>{' '}
+                  <strong>{confirmDeleteRow.notesText}</strong>
+                </p>
+              )}
+            </div>
+            {deleteErr && (
+              <p className="text-xs font-medium text-rose-900 bg-rose-100 border border-rose-300 rounded-lg px-3 py-2">
+                {deleteErr}
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
               <button
                 type="button"
-                disabled={savingRow}
-                onClick={() => setEditingRow(null)}
+                disabled={deletingRow}
+                onClick={() => {
+                  setConfirmDeleteRow(null);
+                  setDeleteErr(null);
+                }}
                 className={secondaryBtnClass}
               >
                 Batal
               </button>
               <button
-                type="submit"
-                disabled={savingRow}
-                className={primaryBtnClass}
+                type="button"
+                disabled={deletingRow}
+                onClick={handleConfirmDeleteRow}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-rose-600 hover:bg-rose-700 rounded-lg transition-colors cursor-pointer disabled:opacity-60"
               >
-                <Save className="w-4 h-4" />
-                {savingRow ? 'Menyimpan...' : 'Simpan Catatan'}
+                <Trash2 className="w-3.5 h-3.5" />
+                {deletingRow ? 'Menghapus...' : 'Ya, Hapus Baris Ini'}
               </button>
             </div>
-          </form>
+          </div>
         )}
 
         {editMsg && (

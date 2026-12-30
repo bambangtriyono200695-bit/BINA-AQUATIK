@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileJson,
+  History,
   Link2,
   RefreshCw,
   ShieldAlert,
@@ -14,6 +15,7 @@ import {
   formatDateID,
   formatRupiah,
   type Attendance,
+  type AttendanceDeletionLog,
   type CoachAccount,
   type CoachHonor,
   type Member,
@@ -45,6 +47,7 @@ interface AttendanceAuditPanelProps {
   attendance: Attendance[];
   coachHonors: CoachHonor[];
   coachAccounts: CoachAccount[];
+  deletionLogs?: AttendanceDeletionLog[];
   onOpenSessionCard: (member: Member) => void;
   onRefreshData: () => Promise<void>;
 }
@@ -54,6 +57,7 @@ export function AttendanceAuditPanel({
   attendance,
   coachHonors,
   coachAccounts,
+  deletionLogs = [],
   onOpenSessionCard,
   onRefreshData,
 }: AttendanceAuditPanelProps) {
@@ -650,6 +654,75 @@ export function AttendanceAuditPanel({
           </div>
         </section>
       )}
+
+      {/* 6. Riwayat Penghapusan Baris Manual */}
+      <section className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
+        <div className="flex items-start gap-2">
+          <History className="w-4 h-4 text-slate-600 mt-0.5 shrink-0" />
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Riwayat Penghapusan Baris Manual ({deletionLogs.length})
+            </h3>
+            <p className="text-xs text-slate-500">
+              Catatan permanen setiap kali admin menghapus baris manual atau baris penyesuaian dari Kartu Pertemuan Siswa (tidak bisa diubah atau dihapus).
+            </p>
+          </div>
+        </div>
+        {deletionLogs.length === 0 ? (
+          <p className="text-xs text-slate-400">Belum ada riwayat penghapusan baris manual.</p>
+        ) : (
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            {deletionLogs.map((log) => {
+              const deletedDateObj = log.deletedAt?.toDate?.();
+              const deletedAtText = deletedDateObj
+                ? deletedDateObj.toLocaleString('id-ID', {
+                    day: 'numeric',
+                    month: 'short',
+                    year: 'numeric',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })
+                : '-';
+              const kindLabel =
+                log.rowKind === 'manual'
+                  ? 'Baris Manual'
+                  : log.rowKind === 'adjustment'
+                    ? 'Baris Penyesuaian'
+                    : 'Selisih Penyesuaian';
+              return (
+                <div key={log.id} className="p-3.5 bg-white space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-sm font-semibold text-slate-900">
+                      {log.memberName}{' '}
+                      <span className="font-mono text-xs font-normal text-slate-500">
+                        ({log.memberCode})
+                      </span>
+                    </p>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">
+                      {kindLabel}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-700">
+                    Baris dihapus:{' '}
+                    <strong>
+                      {log.sessionDate ? formatDateID(log.sessionDate) : 'Tanggal belum diisi'}
+                    </strong>
+                    {log.sessionSlot ? ` · Sesi ${log.sessionSlot}` : ''} · Coach{' '}
+                    <strong>{log.coachName || 'Belum dilengkapi'}</strong>
+                    {log.notes ? ` · "${log.notes}"` : ''}
+                  </p>
+                  <p className="text-[11px] text-slate-500 tabular-nums">
+                    Pertemuan: <strong>{log.prevUsed}/{log.sessionQuota}</strong> →{' '}
+                    <strong>{log.nextUsed}/{log.sessionQuota}</strong> · Dihapus oleh{' '}
+                    <strong>{log.deletedByName || log.deletedByEmail || 'Admin'}</strong>
+                    {log.deletedByEmail ? ` (${log.deletedByEmail})` : ''} pada {deletedAtText}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
 
       {/* Modal: Match Orphan Honor to Student */}
       <Modal

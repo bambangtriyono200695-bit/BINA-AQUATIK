@@ -29,6 +29,7 @@ import {
   resolveMemberIdentity,
   SESSION_SLOTS,
   type Attendance,
+  type AttendanceDeletionLog,
   type AttendanceStatus,
   type Coach,
   type CoachAccount,
@@ -70,6 +71,7 @@ interface AttendanceViewProps {
   members: Member[];
   attendance: Attendance[];
   coachHonors?: CoachHonor[];
+  deletionLogs?: AttendanceDeletionLog[];
   memberContacts?: Record<string, MemberPrivateContact>;
   coachAccounts?: CoachAccount[];
   coaches?: Coach[];
@@ -93,6 +95,7 @@ export function AttendanceView({
   members,
   attendance,
   coachHonors = [],
+  deletionLogs = [],
   memberContacts = {},
   coachAccounts = [],
   coaches = [],
@@ -105,6 +108,10 @@ export function AttendanceView({
   onRefreshData,
 }: AttendanceViewProps) {
   const [activeTab, setActiveTab] = useState<'absensi' | 'audit'>('absensi');
+  const [packageSearch, setPackageSearch] = useState('');
+  const [packageQuickFilter, setPackageQuickFilter] = useState<
+    'semua' | 'habis' | 'sisa1' | 'melebihi'
+  >('semua');
   const inFlightRef = useRef(false);
 
   const auditCount = useMemo(() => {
@@ -404,6 +411,58 @@ export function AttendanceView({
     () => packageMembers.filter((m) => getMemberSummary(m).remaining <= 2).length,
     [packageMembers, memberSessionSummaryMap]
   );
+
+  // Map memberId -> set of lowercased coach names (from profile + attendance history) for search
+  const memberCoachSearchMap = useMemo(() => {
+    const map = new Map<string, string>();
+    const sets = new Map<string, Set<string>>();
+    for (const m of members) {
+      const s = new Set<string>();
+      if (m.coachName) s.add(m.coachName.toLowerCase());
+      sets.set(m.id, s);
+    }
+    for (const a of attendance) {
+      if (!a.memberId || !a.coachName) continue;
+      const s = sets.get(a.memberId);
+      if (s) s.add(a.coachName.toLowerCase());
+    }
+    for (const [id, s] of sets.entries()) {
+      map.set(id, Array.from(s).join(' '));
+    }
+    return map;
+  }, [members, attendance]);
+
+  const packageFilterCounts = useMemo(() => {
+    let habis = 0;
+    let sisa1 = 0;
+    let melebihi = 0;
+    for (const m of packageMembers) {
+      const summary = getMemberSummary(m);
+      if (summary.remaining === 0) habis += 1;
+      if (summary.remaining === 1) sisa1 += 1;
+      if (summary.usedCount > summary.totalQuota) melebihi += 1;
+    }
+    return { habis, sisa1, melebihi };
+  }, [packageMembers, memberSessionSummaryMap]);
+
+  const filteredPackageMembers = useMemo(() => {
+    const q = packageSearch.trim().toLowerCase();
+    return packageMembers.filter((m) => {
+      const summary = getMemberSummary(m);
+      if (packageQuickFilter === 'habis' && summary.remaining !== 0) return false;
+      if (packageQuickFilter === 'sisa1' && summary.remaining !== 1) return false;
+      if (packageQuickFilter === 'melebihi' && summary.usedCount <= summary.totalQuota) return false;
+      if (!q) return true;
+      const coachesText = memberCoachSearchMap.get(m.id) || '';
+      return (
+        m.fullName.toLowerCase().includes(q) ||
+        (m.nickname || '').toLowerCase().includes(q) ||
+        m.memberCode.toLowerCase().includes(q) ||
+        m.programLevel.toLowerCase().includes(q) ||
+        coachesText.includes(q)
+      );
+    });
+  }, [packageMembers, packageSearch, packageQuickFilter, memberSessionSummaryMap, memberCoachSearchMap]);
 
   const getRemainingForAttendance = (att: Attendance): number | null => {
     const m = memberById.get(att.memberId);
@@ -920,6 +979,7 @@ export function AttendanceView({
           attendance={attendance}
           coachHonors={coachHonors}
           coachAccounts={coachAccounts}
+          deletionLogs={deletionLogs}
           onOpenSessionCard={(m) => setSessionCardMember(m)}
           onRefreshData={onRefreshData}
         />
@@ -1218,8 +1278,103 @@ export function AttendanceView({
               </span>
             )}
           </div>
+          {/* Search & Quick Filter Bar for Package Session Quota Grid */}
+          <div className="bg-white border border-slate-200 rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <div className="relative flex-1">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={packageSearch}
+                  onChange={(e) => setPackageSearch(e.target.value)}
+                  placeholder="Cari nama siswa, kode (mis. BA-2026-105), kelas, atau nama pelatih..."
+                  aria-label="Cari siswa di Pemantauan Kuota Paket Pertemuan"
+                  className="w-full pl-9 pr-9 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:ring-2 focus:ring-sky-500/30 focus:border-sky-600"
+                />
+                {packageSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setPackageSearch('')}
+                    aria-label="Hapus pencarian"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              {(packageSearch.trim() !== '' || packageQuickFilter !== 'semua') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPackageSearch('');
+                    setPackageQuickFilter('semua');
+                  }}
+                  className="px-3 py-2 text-xs font-semibold text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-lg whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  Hapus pencarian
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'semua' as const, label: `Semua (${packageMembers.length})` },
+                  { id: 'habis' as const, label: `Paket Habis (${packageFilterCounts.habis})` },
+                  { id: 'sisa1' as const, label: `Sisa 1 (${packageFilterCounts.sisa1})` },
+                  {
+                    id: 'melebihi' as const,
+                    label: `Terpakai Melebihi Paket (${packageFilterCounts.melebihi})`,
+                  },
+                ].map((opt) => {
+                  const active = packageQuickFilter === opt.id;
+                  const isAlertOpt = opt.id === 'melebihi' && packageFilterCounts.melebihi > 0;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setPackageQuickFilter(opt.id)}
+                      className={`px-3 py-1.5 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                        active
+                          ? opt.id === 'melebihi'
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-sky-600 text-white border-sky-600'
+                          : isAlertOpt
+                            ? 'bg-rose-50 text-rose-800 border-rose-300 hover:bg-rose-100'
+                            : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-slate-500 font-medium tabular-nums">
+                Menampilkan <strong className="text-slate-800">{filteredPackageMembers.length}</strong> dari{' '}
+                <strong className="text-slate-800">{packageMembers.length}</strong> siswa
+              </p>
+            </div>
+          </div>
+
+          {filteredPackageMembers.length === 0 ? (
+            <div className="bg-white border border-dashed border-slate-300 rounded-xl p-8 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-700">
+                Tidak ada siswa yang cocok dengan pencarian atau saringan ini.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setPackageSearch('');
+                  setPackageQuickFilter('semua');
+                }}
+                className="inline-flex items-center px-3 py-1.5 text-xs font-semibold text-sky-700 bg-sky-50 hover:bg-sky-100 border border-sky-200 rounded-lg cursor-pointer"
+              >
+                Hapus pencarian
+              </button>
+            </div>
+          ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {packageMembers.map((m) => {
+            {filteredPackageMembers.map((m) => {
               const summary = getMemberSummary(m);
               const rem = summary.remaining;
               const isLow = rem <= 2;
@@ -1334,6 +1489,7 @@ export function AttendanceView({
               );
             })}
           </div>
+          )}
         </section>
       )}
 
@@ -1987,6 +2143,9 @@ export function AttendanceView({
         coaches={coaches}
         memberContacts={memberContacts}
         isCoachOnly={isCoachOnly}
+        actorEmail={!isCoachOnly ? coachEmail || '' : ''}
+        actorName={!isCoachOnly ? coachDisplayName || 'Admin' : ''}
+        actorUid={!isCoachOnly ? coachId || '' : ''}
         onSaved={onRefreshData}
         onClose={() => setSessionCardMember(null)}
       />

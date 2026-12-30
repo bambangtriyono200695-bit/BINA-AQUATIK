@@ -827,5 +827,46 @@ service cloud.firestore {
       );
       allow delete: if isValidId(honorId) && isAdmin();
     }
+
+    // 16. Immutable Attendance Deletion Audit Logs (Admin create/read only)
+    function isValidAttendanceAuditLog(data) {
+      return data.keys().hasAll([
+          'action', 'memberId', 'memberCode', 'memberName', 'programLevel',
+          'deletedDocId', 'rowKind', 'sessionDate', 'sessionSlot', 'coachName',
+          'notes', 'deletedByEmail', 'deletedByName', 'deletedByUid',
+          'prevUsed', 'nextUsed', 'sessionQuota', 'deletedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'action', 'memberId', 'memberCode', 'memberName', 'programLevel',
+          'deletedDocId', 'rowKind', 'sessionDate', 'sessionSlot', 'coachName',
+          'notes', 'deletedByEmail', 'deletedByName', 'deletedByUid',
+          'prevUsed', 'nextUsed', 'sessionQuota', 'deletedAt'
+        ]) &&
+        data.action == 'delete_manual_row' &&
+        isValidId(data.memberId) &&
+        isStr(data.memberCode, 1, 32) &&
+        isStr(data.memberName, 1, 100) &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.deletedDocId, 1, 160) &&
+        data.rowKind in ['manual', 'adjustment', 'virtual_adjustment'] &&
+        isStr(data.sessionDate, 0, 20) &&
+        isStr(data.sessionSlot, 0, 20) &&
+        isStr(data.coachName, 0, 80) &&
+        isStr(data.notes, 0, 250) &&
+        isStr(data.deletedByEmail, 0, 160) &&
+        isStr(data.deletedByName, 0, 100) &&
+        isStr(data.deletedByUid, 0, 128) &&
+        data.prevUsed is number && data.prevUsed >= 0 && data.prevUsed <= 1000 &&
+        data.nextUsed is number && data.nextUsed >= 0 && data.nextUsed <= 1000 &&
+        data.sessionQuota is number && data.sessionQuota >= 0 && data.sessionQuota <= 1000 &&
+        data.deletedAt is timestamp;
+    }
+
+    match /attendance_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAttendanceAuditLog(incoming()) && incoming().deletedAt == request.time;
+      allow update, delete: if false;
+    }
   }
 }

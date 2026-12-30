@@ -56,6 +56,9 @@ interface MembersViewProps {
   coaches: Coach[];
   memberContacts?: Record<string, MemberPrivateContact>;
   readOnly?: boolean;
+  actorEmail?: string;
+  actorName?: string;
+  actorUid?: string;
   onRefreshData: () => Promise<void>;
 }
 
@@ -65,6 +68,9 @@ export function MembersView({
   coaches,
   memberContacts = {},
   readOnly = false,
+  actorEmail = '',
+  actorName = 'Admin',
+  actorUid = '',
   onRefreshData,
 }: MembersViewProps) {
   const [search, setSearch] = useState('');
@@ -812,6 +818,9 @@ export function MembersView({
         coaches={coaches}
         memberContacts={memberContacts}
         isCoachOnly={readOnly}
+        actorEmail={actorEmail}
+        actorName={actorName}
+        actorUid={actorUid}
         onSaved={onRefreshData}
         onClose={() => setSessionCardMember(null)}
       />

@@ -45,6 +45,7 @@ import {
   SPP_MONTHLY_AMOUNT,
   type Announcement,
   type Attendance,
+  type AttendanceDeletionLog,
   type ClubMeta,
   type Coach,
   type CoachAccount,
@@ -68,7 +69,9 @@ import {
   ADJUSTMENT_MARKER,
   computeMemberSessionSummary,
   isAdjustmentRow,
+  isDeletableManualRow,
   isManualCardRow,
+  isMatchedHonorRow,
   MANUAL_CARD_MARKER,
   MATCHED_HONOR_MARKER,
 } from '../utils/sessionCardExport';
@@ -4581,5 +4584,192 @@ export async function restoreAttendanceBackupJson(
   const h = await restoreCollection('coach_honors', payload.data.coach_honors || []);
   return { members: m, attendance: a, coach_honors: h };
 }
+
+// ============================================================================
+// ADMIN-ONLY DELETE MANUAL / ADJUSTMENT ROW + IMMUTABLE AUDIT LOG
+// ============================================================================
+
+/**
+ * Fetches immutable deletion audit logs strictly from Firestore server (newest first).
+ * Admin-only per firestore.rules.
+ */
+export async function fetchAttendanceDeletionLogs(): Promise<AttendanceDeletionLog[]> {
+  try {
+    const docs = await paginateDocsFromServer<Omit<AttendanceDeletionLog, 'id'>>((cursor) =>
+      cursor
+        ? query(collection(db, 'attendance_audit_logs'), startAfter(cursor), limit(500))
+        : query(collection(db, 'attendance_audit_logs'), limit(500))
+    );
+    const list: AttendanceDeletionLog[] = docs.map((d) => ({ id: d.id, ...d.data }));
+    return list.sort((a, b) => {
+      const ta = a.deletedAt?.toMillis?.() ?? 0;
+      const tb = b.deletedAt?.toMillis?.() ?? 0;
+      return tb - ta;
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'attendance_audit_logs');
+  }
+}
+
+/**
+ * Admin-only atomic deletion of a manual card row or adjustment row ("Input manual, detail belum dilengkapi").
+ * - STRICTLY REFUSES to delete real coach attendance rows (with coachEmail) or matched-honor rows.
+ * - NEVER touches coach_honors.
+ * - Recalculates members.sessionUsed from remaining rows in the same transaction.
+ * - Writes an immutable audit log record to attendance_audit_logs (who, when, what row).
+ * - Verifies deletion & log directly from Firestore server before returning.
+ */
+export async function deleteManualSessionCardEntry(input: {
+  member: Member;
+  existing: Attendance | null;
+  isVirtualAdjustment: boolean;
+  deletedByEmail: string;
+  deletedByName: string;
+  deletedByUid: string;
+}): Promise<{ prevUsed: number; nextUsed: number; logId: string }> {
+  const { member, existing, isVirtualAdjustment } = input;
+
+  if (!isVirtualAdjustment && !existing) {
+    throw new Error('Baris yang dipilih tidak bisa dihapus.');
+  }
+
+  if (!isVirtualAdjustment && existing) {
+    if (isMatchedHonorRow(existing) || (existing.coachEmail || '').trim().length > 0 || !isDeletableManualRow(existing)) {
+      throw new Error(
+        'Baris absensi pelatih atau hasil pencocokan honor tidak boleh dihapus dari kartu siswa karena terhubung ke honor pelatih.'
+      );
+    }
+  }
+
+  const memberRef = doc(db, 'members', member.id);
+  const memberAttDocs = await fetchMemberAttendanceDocsFromServer(member.id, true);
+  const logId = `del_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const logRef = doc(db, 'attendance_audit_logs', logId);
+  const attRef = !isVirtualAdjustment && existing ? doc(db, 'attendance', existing.id) : null;
+
+  const txResult = await runTransaction(db, async (tx) => {
+    const [memberSnap, attSnap] = await Promise.all([
+      tx.get(memberRef),
+      attRef ? tx.get(attRef) : Promise.resolve(null),
+    ]);
+
+    if (!memberSnap.exists()) {
+      throw new Error('Data siswa tidak ditemukan di server.');
+    }
+
+    const memberData = { id: memberSnap.id, ...(memberSnap.data() as Omit<Member, 'id'>) };
+    const quota = Math.max(0, Number(memberData.sessionQuota) || 0);
+    const prevSummary = computeMemberSessionSummary(memberData, memberAttDocs);
+    const prevUsed = prevSummary.usedCount;
+
+    let nextUsed = prevUsed;
+    let rowKind: AttendanceDeletionLog['rowKind'] = 'manual';
+    let deletedDocId = 'virtual_adjustment';
+    let sessionDate = '';
+    let sessionSlot = '';
+    let coachName = 'Belum dilengkapi';
+    let notes = ADJUSTMENT_MARKER;
+    let programLevel: ProgramLevel = memberData.programLevel;
+
+    if (isVirtualAdjustment) {
+      if (prevSummary.virtualAdjustmentCount <= 0) {
+        throw new Error('Baris penyesuaian sudah tidak tersedia. Muat ulang halaman lalu coba lagi.');
+      }
+      rowKind = 'virtual_adjustment';
+      const actualTotal = prevSummary.realCount + prevSummary.adjustmentDocsCount;
+      nextUsed = Math.max(actualTotal, prevUsed - 1);
+      if (quota > 0) {
+        tx.update(memberRef, {
+          sessionUsed: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    } else if (attRef && existing) {
+      if (!attSnap || !attSnap.exists()) {
+        throw new Error('Catatan baris ini sudah tidak ada di server. Muat ulang halaman.');
+      }
+      const liveAtt: Attendance = { id: attSnap.id, ...(attSnap.data() as Omit<Attendance, 'id'>) };
+      if (isMatchedHonorRow(liveAtt) || (liveAtt.coachEmail || '').trim().length > 0 || !isDeletableManualRow(liveAtt)) {
+        throw new Error(
+          'Baris ini terhubung ke absensi atau honor pelatih sehingga tidak boleh dihapus dari kartu siswa.'
+        );
+      }
+
+      rowKind = isAdjustmentRow(liveAtt) ? 'adjustment' : 'manual';
+      deletedDocId = liveAtt.id;
+      sessionDate = clampStr(liveAtt.sessionDate || '', 20);
+      sessionSlot = clampStr(liveAtt.sessionSlot || '', 20);
+      coachName = clampStr(liveAtt.coachName || 'Pelatih', 80);
+      notes = clampStr(liveAtt.notes || (rowKind === 'adjustment' ? ADJUSTMENT_MARKER : 'manual'), 250);
+      programLevel = liveAtt.programLevel || memberData.programLevel;
+
+      const remainingDocs = memberAttDocs.filter((d) => d.id !== liveAtt.id);
+      const nextSummaryNoLegacy = computeMemberSessionSummary(
+        { ...memberData, sessionUsed: 0 },
+        remainingDocs
+      );
+      const nextActualTotal = nextSummaryNoLegacy.realCount + nextSummaryNoLegacy.adjustmentDocsCount;
+
+      if (rowKind === 'adjustment') {
+        nextUsed = Math.max(nextActualTotal, prevSummary.storedUsed - 1);
+      } else {
+        // Preserve any unrelated legacy virtual gap while dropping this deleted manual row
+        nextUsed = nextActualTotal + prevSummary.virtualAdjustmentCount;
+      }
+
+      tx.delete(attRef);
+      if (quota > 0) {
+        tx.update(memberRef, {
+          sessionUsed: nextUsed,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    }
+
+    tx.set(logRef, {
+      action: 'delete_manual_row' as const,
+      memberId: memberData.id,
+      memberCode: clampStr(sanitizeMemberCode(memberData.memberCode || member.memberCode), 32),
+      memberName: clampStr(memberData.fullName || member.fullName, 100),
+      programLevel,
+      deletedDocId: clampStr(deletedDocId, 160),
+      rowKind,
+      sessionDate,
+      sessionSlot,
+      coachName,
+      notes,
+      deletedByEmail: clampStr((input.deletedByEmail || '').trim().toLowerCase(), 160),
+      deletedByName: clampStr((input.deletedByName || '').trim() || 'Admin', 100),
+      deletedByUid: clampStr((input.deletedByUid || '').trim(), 128),
+      prevUsed: Math.max(0, Math.min(1000, prevUsed)),
+      nextUsed: Math.max(0, Math.min(1000, nextUsed)),
+      sessionQuota: Math.max(0, Math.min(1000, quota)),
+      deletedAt: serverTimestamp(),
+    });
+
+    return { prevUsed, nextUsed };
+  });
+
+  // Always confirm directly from Firestore SERVER before returning success!
+  const [verifyAtt, verifyMember, verifyLog] = await Promise.all([
+    attRef ? getDocFromServer(attRef) : Promise.resolve(null),
+    getDocFromServer(memberRef),
+    getDocFromServer(logRef),
+  ]);
+
+  if (attRef && verifyAtt && verifyAtt.exists()) {
+    throw new Error('Gagal menghapus, baris masih tercatat di server. Coba lagi.');
+  }
+  if (!verifyMember.exists() || !verifyLog.exists()) {
+    throw new Error('Gagal mengonfirmasi penghapusan di server. Muat ulang halaman untuk memeriksa.');
+  }
+
+  return {
+    prevUsed: txResult.prevUsed,
+    nextUsed: txResult.nextUsed,
+    logId,
+  };
+}
+
 
 

@@ -24,6 +24,7 @@ export interface SessionCardRow {
   isManual: boolean;
   isAdjustment: boolean;
   isVirtualAdjustment: boolean;
+  isDeletable: boolean;
 }
 
 const SLOT_ORDER: Record<SessionSlot, number> = {
@@ -41,6 +42,15 @@ export function isAdjustmentRow(att: Pick<Attendance, 'materialCovered' | 'coach
   );
 }
 
+export function isMatchedHonorRow(
+  att: Pick<Attendance, 'materialCovered' | 'notes'> | null | undefined
+): boolean {
+  if (!att) return false;
+  if (att.materialCovered === MATCHED_HONOR_MARKER) return true;
+  if ((att.notes || '').toLowerCase().includes('dicocokkan dari honor lama')) return true;
+  return false;
+}
+
 export function isManualCardRow(att: Pick<Attendance, 'materialCovered' | 'coachEmail'> | null | undefined): boolean {
   if (!att) return false;
   return (
@@ -48,6 +58,24 @@ export function isManualCardRow(att: Pick<Attendance, 'materialCovered' | 'coach
     att.materialCovered === ADJUSTMENT_MARKER ||
     att.materialCovered === MATCHED_HONOR_MARKER
   );
+}
+
+/**
+ * Strict guard determining whether an admin may delete a row directly from the Student Session Card.
+ * - ALLOWED: manual card rows and adjustment rows ("Input manual, detail belum dilengkapi") NOT linked to any coachEmail.
+ * - BLOCKED: real coach attendance rows (have coachEmail) and rows matched from legacy coach honors.
+ */
+export function isDeletableManualRow(
+  att: Pick<Attendance, 'id' | 'materialCovered' | 'coachEmail' | 'notes' | 'coachName'> | null | undefined
+): boolean {
+  if (!att) return false;
+  if (isMatchedHonorRow(att)) return false;
+  if ((att.coachEmail || '').trim().length > 0) return false;
+  if (isAdjustmentRow(att)) return true;
+  if (att.materialCovered === MANUAL_CARD_MARKER) return true;
+  if (att.id.startsWith('att_man_')) return true;
+  if ((att.notes || '').trim().toLowerCase() === 'manual') return true;
+  return false;
 }
 
 export function formatShortDayDateID(dateStr: string): string {
@@ -245,6 +273,7 @@ export function buildSessionCardData(
       isManual: isManualCardRow(att),
       isAdjustment: false,
       isVirtualAdjustment: false,
+      isDeletable: isDeletableManualRow(att),
     });
   }
 
@@ -263,6 +292,7 @@ export function buildSessionCardData(
       isManual: true,
       isAdjustment: true,
       isVirtualAdjustment: false,
+      isDeletable: isDeletableManualRow(adj),
     });
   }
 
@@ -281,6 +311,7 @@ export function buildSessionCardData(
       isManual: true,
       isAdjustment: true,
       isVirtualAdjustment: true,
+      isDeletable: true,
     });
   }
 
@@ -299,6 +330,7 @@ export function buildSessionCardData(
       isManual: false,
       isAdjustment: false,
       isVirtualAdjustment: false,
+      isDeletable: false,
     });
   }
 
