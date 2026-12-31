@@ -26,6 +26,8 @@ import {
   isSafeImageSrc,
   makeAttendanceUniqueKey,
   makeHonorDocId,
+  normalizeCoachName,
+  resolveCoachEmailByAccount,
   resolveMemberIdentity,
   type Attendance,
   type Coach,
@@ -152,12 +154,12 @@ export function CoachHonorView({
     return map;
   }, [coachAccounts]);
 
-  // Lookup optional profile photo from Profil Pelatih by normalized coach name
+  // Lookup optional profile photo from Profil Pelatih by normalized coach name (ignores titles/punctuation)
   const coachPhotoByName = useMemo(() => {
     const map = new Map<string, string>();
     for (const c of coaches) {
       if (c.photoUrl && isSafeImageSrc(c.photoUrl)) {
-        map.set(c.name.trim().toLowerCase(), c.photoUrl);
+        map.set(normalizeCoachName(c.name), c.photoUrl);
       }
     }
     return map;
@@ -175,7 +177,7 @@ export function CoachHonorView({
     >();
 
     for (const a of attendance) {
-      const aEmail = (a.coachEmail || '').trim().toLowerCase();
+      const aEmail = resolveCoachEmailByAccount(coachAccounts, a.coachEmail, a.coachName);
       if (!aEmail) continue;
       const slot: SessionSlot = a.sessionSlot || 'Sore';
       const honorId = makeHonorDocId(aEmail, a.sessionDate, a.programLevel, slot);
@@ -211,7 +213,7 @@ export function CoachHonorView({
       });
     }
     return result;
-  }, [attendance, memberMap]);
+  }, [attendance, coachAccounts, memberMap]);
 
   const monthHonors = useMemo(
     () =>
@@ -242,9 +244,11 @@ export function CoachHonorView({
     >();
 
     for (const h of monthHonors) {
-      const coachKey = h.coachEmail.trim().toLowerCase();
+      const coachKey =
+        resolveCoachEmailByAccount(coachAccounts, h.coachEmail, h.coachName) ||
+        normalizeCoachName(h.coachName);
       const canonicalName = coachNameByEmail.get(coachKey) || h.coachName || 'Pelatih';
-      const photoUrl = coachPhotoByName.get(canonicalName.trim().toLowerCase()) || '';
+      const photoUrl = coachPhotoByName.get(normalizeCoachName(canonicalName)) || '';
 
       const existing = map.get(coachKey) || {
         coachKey,
@@ -270,7 +274,7 @@ export function CoachHonorView({
     return Array.from(map.values()).sort((a, b) =>
       a.coachName.localeCompare(b.coachName, 'id-ID')
     );
-  }, [monthHonors, coachNameByEmail, coachPhotoByName]);
+  }, [monthHonors, coachAccounts, coachNameByEmail, coachPhotoByName]);
 
   const summary = useMemo(() => {
     const totalSessions = monthHonors.length;
@@ -598,7 +602,13 @@ export function CoachHonorView({
                       const slot: SessionSlot = h.sessionSlot || 'Sore';
                       const slotStyle = getSlotStyle(slot);
                       const SlotIcon = slotStyle.Icon;
-                      const participants = sessionParticipantsMap.get(h.id);
+                      const hEmail = resolveCoachEmailByAccount(coachAccounts, h.coachEmail, h.coachName);
+                      const fallbackHonorId = hEmail
+                        ? makeHonorDocId(hEmail, h.sessionDate, h.programLevel, slot)
+                        : '';
+                      const participants =
+                        sessionParticipantsMap.get(h.id) ||
+                        (fallbackHonorId ? sessionParticipantsMap.get(fallbackHonorId) : undefined);
                       const participantText =
                         participants && participants.names.length > 0
                           ? participants.names.join(', ')

@@ -460,6 +460,44 @@ export function resolveMemberIdentity(
     member: m,
   };
 }
+
+/**
+ * Normalize a coach name for loose matching across legacy records and accounts:
+ * - Drops academic/honorific titles after the first comma (e.g. "Bambang Triyono, S.Pd" -> "bambang triyono")
+ * - Strips punctuation (periods, commas, quotes, hyphens, etc.)
+ * - Lowercases and collapses extra whitespace
+ */
+export function normalizeCoachName(raw?: string | null): string {
+  if (!raw) return '';
+  const withoutTitle = raw.split(',')[0] || '';
+  return withoutTitle
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Resolve the canonical coach account email from either an explicit email or a
+ * normalized coach name (title-, punctuation-, case-, and whitespace-insensitive).
+ * Never mutates stored records; used strictly for matching, auditing, and honor calculation.
+ */
+export function resolveCoachEmailByAccount<T extends { email: string; name: string }>(
+  accounts: T[],
+  rawEmail?: string | null,
+  rawName?: string | null
+): string {
+  const email = (rawEmail || '').trim().toLowerCase();
+  if (email && accounts.some((a) => a.email.trim().toLowerCase() === email)) {
+    return email;
+  }
+  const norm = normalizeCoachName(rawName);
+  if (norm) {
+    const match = accounts.find((a) => normalizeCoachName(a.name) === norm);
+    if (match) return match.email.trim().toLowerCase();
+  }
+  return email;
+}
 export const STROKES: StrokeType[] = [
   'Bebas',
   'Punggung',

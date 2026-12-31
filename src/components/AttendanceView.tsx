@@ -25,6 +25,7 @@ import {
   getHonorSchemeForLevel,
   isPackageLevel,
   makeAttendanceUniqueKey,
+  normalizeCoachName,
   PROGRAM_LEVELS,
   resolveMemberIdentity,
   SESSION_SLOTS,
@@ -190,28 +191,40 @@ export function AttendanceView({
     isCoachOnly && assignedLevels && assignedLevels.filter((lvl) => lvl !== 'Lanjutan').length > 0
   );
 
-  // Build coach selector options merged with biodata assignedLevels
+  // Build coach selector options strictly UNIQUE per coach email (or normalized name if directory-only)
   const coachOptions = useMemo<CoachOption[]>(() => {
-    const opts: CoachOption[] = [];
-    const seenNames = new Set<string>();
+    const byKey = new Map<string, CoachOption>();
     const seenEmails = new Set<string>();
-    const coachByName = new Map<string, Coach>();
+    const seenNormNames = new Set<string>();
+
+    // Merge biodata assignedLevels by normalized name (so "Bambang Triyono" and "Bambang Triyono, S.Pd" merge)
+    const bioByNormName = new Map<string, { coach: Coach; levels: ProgramLevel[] }>();
     for (const c of coaches) {
-      coachByName.set(c.name.trim().toLowerCase(), c);
+      const norm = normalizeCoachName(c.name);
+      if (!norm) continue;
+      const existing = bioByNormName.get(norm);
+      const nextLevels = c.assignedLevels ? [...c.assignedLevels] : [];
+      if (existing) {
+        const merged = Array.from(new Set([...existing.levels, ...nextLevels]));
+        bioByNormName.set(norm, { coach: existing.coach, levels: merged });
+      } else {
+        bioByNormName.set(norm, { coach: c, levels: Array.from(new Set(nextLevels)) });
+      }
     }
 
     const resolveLevels = (
       name: string,
       accountLevels?: ProgramLevel[]
     ): ProgramLevel[] | undefined => {
-      const bio = coachByName.get(name.trim().toLowerCase());
-      if (bio?.assignedLevels && bio.assignedLevels.length > 0) {
-        return bio.assignedLevels;
+      const bio = bioByNormName.get(normalizeCoachName(name));
+      const merged = new Set<ProgramLevel>();
+      if (bio?.levels && bio.levels.length > 0) {
+        for (const lvl of bio.levels) merged.add(lvl);
       }
       if (accountLevels && accountLevels.length > 0) {
-        return accountLevels;
+        for (const lvl of accountLevels) merged.add(lvl);
       }
-      return undefined;
+      return merged.size > 0 ? Array.from(merged) : undefined;
     };
 
     const loggedEmail = (coachEmail || '').trim().toLowerCase();
@@ -219,69 +232,84 @@ export function AttendanceView({
 
     if (isCoachOnly) {
       const myName = loggedName || 'Pelatih';
-      const myBio = coachByName.get(myName.toLowerCase());
-      opts.push({
-        value: loggedEmail || `name::${myName}`,
-        coachId: coachId || loggedEmail || myBio?.id || `coach_${myName.toLowerCase().replace(/[^a-z0-9]+/g, '_')}`,
-        email: loggedEmail,
-        name: myName,
-        assignedLevels: resolveLevels(myName, assignedLevels),
-      });
-      return opts;
+      const myNorm = normalizeCoachName(myName);
+      const myBio = bioByNormName.get(myNorm);
+      return [
+        {
+          value: loggedEmail || `name::${myName}`,
+          coachId:
+            coachId ||
+            loggedEmail ||
+            myBio?.coach.id ||
+            `coach_${(myNorm || 'pelatih').replace(/[^a-z0-9]+/g, '_')}`,
+          email: loggedEmail,
+          name: myName,
+          assignedLevels: resolveLevels(myName, assignedLevels),
+        },
+      ];
     }
 
-    // Admin: include all coach accounts first (with biodata assignedLevels)
+    // 1. Admin: add all coach accounts strictly unique by lowercased account email
     for (const acc of coachAccounts) {
       const cleanEmail = acc.email.trim().toLowerCase();
-      if (!cleanEmail || seenEmails.has(cleanEmail)) continue;
-      opts.push({
+      if (!cleanEmail) continue;
+      const normName = normalizeCoachName(acc.name);
+      const mergedLevels = resolveLevels(acc.name, acc.assignedLevels);
+      const existing = byKey.get(cleanEmail);
+      if (existing) {
+        const union = Array.from(
+          new Set([...(existing.assignedLevels || []), ...(mergedLevels || [])])
+        );
+        existing.assignedLevels = union.length > 0 ? union : undefined;
+        continue;
+      }
+      byKey.set(cleanEmail, {
         value: cleanEmail,
         coachId: cleanEmail === loggedEmail && coachId ? coachId : acc.id || cleanEmail,
         email: cleanEmail,
         name: acc.name,
-        assignedLevels: resolveLevels(acc.name, acc.assignedLevels),
+        assignedLevels: mergedLevels,
       });
       seenEmails.add(cleanEmail);
-      seenNames.add(acc.name.trim().toLowerCase());
+      if (normName) seenNormNames.add(normName);
     }
 
-    // Guarantee logged-in admin is always present in coachOptions (default initial selection)
+    // 2. Guarantee logged-in admin appears only if not already represented by email or normalized name
     if (loggedEmail && !seenEmails.has(loggedEmail)) {
       const adminName = loggedName || 'Admin';
-      const matchedBio =
-        coachByName.get(adminName.toLowerCase()) ||
-        coaches.find(
-          (c) =>
-            adminName.length >= 3 &&
-            (c.name.toLowerCase().includes(adminName.toLowerCase()) ||
-              adminName.toLowerCase().includes(c.name.toLowerCase()))
-        );
-      opts.unshift({
-        value: loggedEmail,
-        coachId: coachId || matchedBio?.id || loggedEmail,
-        email: loggedEmail,
-        name: matchedBio ? matchedBio.name : adminName,
-        assignedLevels: matchedBio?.assignedLevels && matchedBio.assignedLevels.length > 0
-          ? matchedBio.assignedLevels
-          : undefined,
-      });
-      seenEmails.add(loggedEmail);
-      seenNames.add((matchedBio ? matchedBio.name : adminName).trim().toLowerCase());
+      const adminNorm = normalizeCoachName(adminName);
+      if (!adminNorm || !seenNormNames.has(adminNorm)) {
+        const matchedBio = adminNorm ? bioByNormName.get(adminNorm) : undefined;
+        const opt: CoachOption = {
+          value: loggedEmail,
+          coachId: coachId || matchedBio?.coach.id || loggedEmail,
+          email: loggedEmail,
+          name: matchedBio ? matchedBio.coach.name : adminName,
+          assignedLevels:
+            matchedBio?.levels && matchedBio.levels.length > 0 ? matchedBio.levels : undefined,
+        };
+        byKey.set(loggedEmail, opt);
+        seenEmails.add(loggedEmail);
+        if (adminNorm) seenNormNames.add(adminNorm);
+      }
     }
 
-    for (const c of coaches) {
-      const lower = c.name.trim().toLowerCase();
-      if (seenNames.has(lower)) continue;
-      opts.push({
-        value: `name::${c.name}`,
-        coachId: c.id || `coach_${lower.replace(/[^a-z0-9]+/g, '_')}`,
+    // 3. Add directory-only coaches ONLY if neither email nor normalized base name already exists
+    for (const [norm, entry] of bioByNormName.entries()) {
+      if (seenNormNames.has(norm)) continue;
+      const dirKey = `name::${norm}`;
+      if (byKey.has(dirKey)) continue;
+      byKey.set(dirKey, {
+        value: `name::${entry.coach.name}`,
+        coachId: entry.coach.id || `coach_${norm.replace(/[^a-z0-9]+/g, '_')}`,
         email: '',
-        name: c.name,
-        assignedLevels: c.assignedLevels && c.assignedLevels.length > 0 ? c.assignedLevels : undefined,
+        name: entry.coach.name,
+        assignedLevels: entry.levels.length > 0 ? entry.levels : undefined,
       });
-      seenNames.add(lower);
+      seenNormNames.add(norm);
     }
 
+    const opts = Array.from(byKey.values());
     if (opts.length === 0) {
       const fallbackName = loggedName || 'Pelatih';
       opts.push({
@@ -294,18 +322,27 @@ export function AttendanceView({
     return opts;
   }, [isCoachOnly, coachId, coachEmail, coachDisplayName, coachAccounts, coaches, assignedLevels]);
 
-  const defaultCoachOption = useMemo<CoachOption>(() => {
-    const cleanEmail = (coachEmail || '').trim().toLowerCase();
-    const cleanName = (coachDisplayName || '').trim().toLowerCase();
+  const findMatchingCoachOption = (
+    rawEmail?: string | null,
+    rawName?: string | null
+  ): CoachOption | undefined => {
+    const cleanEmail = (rawEmail || '').trim().toLowerCase();
     if (cleanEmail) {
       const byEmail = coachOptions.find((o) => o.email === cleanEmail);
       if (byEmail) return byEmail;
     }
-    if (cleanName) {
-      const byName = coachOptions.find((o) => o.name.trim().toLowerCase() === cleanName);
-      if (byName) return byName;
+    const norm = normalizeCoachName(rawName);
+    if (norm) {
+      const byNorm = coachOptions.find((o) => normalizeCoachName(o.name) === norm);
+      if (byNorm) return byNorm;
     }
-    return coachOptions[0];
+    return undefined;
+  };
+
+  const defaultCoachOption = useMemo<CoachOption>(() => {
+    return (
+      findMatchingCoachOption(coachEmail, coachDisplayName) || coachOptions[0]
+    );
   }, [coachEmail, coachDisplayName, coachOptions]);
 
   const getCoachOptionsForLevel = (level: ProgramLevel): CoachOption[] => {
@@ -315,7 +352,17 @@ export function AttendanceView({
     const filtered = coachOptions.filter(
       (o) => o.assignedLevels && o.assignedLevels.length > 0 && o.assignedLevels.includes(level)
     );
-    return filtered.length > 0 ? filtered : coachOptions;
+    const list = filtered.length > 0 ? filtered : coachOptions;
+    // Enforce uniqueness by email (or normalized name when no email)
+    const seen = new Set<string>();
+    const unique: CoachOption[] = [];
+    for (const o of list) {
+      const key = o.email ? `email:${o.email}` : `name:${normalizeCoachName(o.name)}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(o);
+    }
+    return unique;
   };
 
   const getDefaultCoachForLevel = (level: ProgramLevel): CoachOption => {
@@ -526,14 +573,9 @@ export function AttendanceView({
       if (isCoachOnly) {
         nextCoach[m.id] = defaultCoachOption.value;
       } else if (existing) {
-        const existingEmail = (existing.coachEmail || '').trim().toLowerCase();
-        const matchByEmail = existingEmail
-          ? coachOptions.find((o) => o.email === existingEmail)
-          : undefined;
-        const matchByName = coachOptions.find(
-          (o) => o.name.toLowerCase() === existing.coachName.toLowerCase()
-        );
-        nextCoach[m.id] = (matchByEmail || matchByName || defaultBatchCoach).value;
+        nextCoach[m.id] = (
+          findMatchingCoachOption(existing.coachEmail, existing.coachName) || defaultBatchCoach
+        ).value;
       } else {
         nextCoach[m.id] = defaultBatchCoach.value;
       }
@@ -864,14 +906,12 @@ export function AttendanceView({
     if (isCoachOnly) {
       setEditCoachVal(defaultCoachOption.value);
     } else {
-      const existingEmail = (att.coachEmail || '').trim().toLowerCase();
-      const matchByEmail = existingEmail
-        ? coachOptions.find((o) => o.email === existingEmail)
-        : undefined;
-      const matchByName = coachOptions.find(
-        (o) => o.name.toLowerCase() === att.coachName.toLowerCase()
+      setEditCoachVal(
+        (
+          findMatchingCoachOption(att.coachEmail, att.coachName) ||
+          getDefaultCoachForLevel(att.programLevel)
+        ).value
       );
-      setEditCoachVal((matchByEmail || matchByName || getDefaultCoachForLevel(att.programLevel)).value);
     }
     setEditNotes(att.notes || '');
     setEditError(null);

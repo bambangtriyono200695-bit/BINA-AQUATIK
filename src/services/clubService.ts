@@ -40,6 +40,8 @@ import {
   makeAttendanceDocId,
   makeAttendanceUniqueKey,
   makeHonorDocId,
+  normalizeCoachName,
+  resolveCoachEmailByAccount,
   sanitizeMemberCode,
   SPP_LEAD_DAYS,
   SPP_MONTHLY_AMOUNT,
@@ -2625,6 +2627,12 @@ export async function syncCoachHonorsForDate(options: {
     }
   }
 
+  // Build account lookup list for title/punctuation-insensitive legacy coach name matching
+  const accountLookupList = Array.from(accountMap.entries()).map(([email, info]) => ({
+    email,
+    name: info.name,
+  }));
+
   // Primary source of truth: real Firestore attendance documents (never truncated local state)
   const attDocs =
     options.prefetchedAttendance ?? (await fetchAllAttendanceDocsForDate(cleanDate, options.isAdmin));
@@ -2633,7 +2641,7 @@ export async function syncCoachHonorsForDate(options: {
     .map((d) => ({ id: d.id, ...d.data }))
     .filter((a) => {
       if (a.sessionDate !== cleanDate) return false;
-      const email = (a.coachEmail || '').trim().toLowerCase();
+      const email = resolveCoachEmailByAccount(accountLookupList, a.coachEmail, a.coachName);
       if (!email) return false;
       if (filterEmail && email !== filterEmail) return false;
       return true;
@@ -2653,7 +2661,7 @@ export async function syncCoachHonorsForDate(options: {
 
   const groups = new Map<string, GroupBucket>();
   for (const row of rows) {
-    const email = (row.coachEmail || '').trim().toLowerCase();
+    const email = resolveCoachEmailByAccount(accountLookupList, row.coachEmail, row.coachName);
     const slot: SessionSlot = row.sessionSlot || 'Sore';
     const docId = makeHonorDocId(email, cleanDate, row.programLevel, slot);
     const scheme = getHonorSchemeForLevel(row.programLevel);
@@ -3540,8 +3548,14 @@ export async function saveSingleAttendanceAtomic(input: {
 
   // Strictly read all same-day docs from SERVER (throws if offline/error!)
   const sameDayDocs = await fetchAllAttendanceDocsForDateStrict(cleanDate, input.isAdmin);
+  const singleAccountsLookup = [
+    ...input.coachAccounts,
+    ...(input.fallbackCoachAccount ? [input.fallbackCoachAccount] : []),
+  ];
   const exactKey = makeAttendanceUniqueKey(cleanDate, slot, targetLevel, input.member.id);
-  const coachKey = cleanCoachEmail || cleanCoachName.toLowerCase();
+  const coachKey =
+    resolveCoachEmailByAccount(singleAccountsLookup, cleanCoachEmail, cleanCoachName) ||
+    normalizeCoachName(cleanCoachName);
   const coachDayKey = makeAttendanceCoachDayKey(cleanDate, targetLevel, coachKey, input.member.id);
 
   // Rule 8: Check duplicate (same student, date, coach, class) on real non-manual records
@@ -3552,7 +3566,9 @@ export async function saveSingleAttendanceAtomic(input: {
   );
   const coachDayMatches = sameDayDocs.filter((d) => {
     if (isAdjustmentRow({ id: d.id, ...d.data }) || isManualCardRow(d.data)) return false;
-    const dCoach = ((d.data.coachEmail || '').trim().toLowerCase() || (d.data.coachName || '').trim().toLowerCase());
+    const dCoach =
+      resolveCoachEmailByAccount(singleAccountsLookup, d.data.coachEmail, d.data.coachName) ||
+      normalizeCoachName(d.data.coachName);
     return makeAttendanceCoachDayKey(d.data.sessionDate, d.data.programLevel, dCoach, d.data.memberId) === coachDayKey;
   });
 
@@ -3596,7 +3612,7 @@ export async function saveSingleAttendanceAtomic(input: {
     for (const d of sameDayDocs) {
       if (d.id === canonicalId) continue; // Current doc handled inside tx
       if (d.data.status !== 'Hadir' || isAdjustmentRow({ id: d.id, ...d.data })) continue;
-      const dEmail = (d.data.coachEmail || '').trim().toLowerCase();
+      const dEmail = resolveCoachEmailByAccount(singleAccountsLookup, d.data.coachEmail, d.data.coachName);
       if (!dEmail) continue;
       const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
       if (makeHonorDocId(dEmail, cleanDate, d.data.programLevel, dSlot) === honorDocId) {
@@ -3624,7 +3640,7 @@ export async function saveSingleAttendanceAtomic(input: {
     for (const d of sameDayDocs) {
       if (d.id === canonicalId) continue;
       if (d.data.status !== 'Hadir' || isAdjustmentRow({ id: d.id, ...d.data })) continue;
-      const dEmail = (d.data.coachEmail || '').trim().toLowerCase();
+      const dEmail = resolveCoachEmailByAccount(singleAccountsLookup, d.data.coachEmail, d.data.coachName);
       if (!dEmail) continue;
       const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
       if (makeHonorDocId(dEmail, cleanDate, d.data.programLevel, dSlot) === oldHonorDocId) {
@@ -3933,6 +3949,11 @@ export async function saveBatchAttendanceAtomic(input: {
   const serverSameDayDocs = await fetchAllAttendanceDocsForDateStrict(cleanDate, input.isAdmin);
   const duplicateWarnings: string[] = [];
 
+  const batchAccountsLookup = [
+    ...input.coachAccounts,
+    ...(input.fallbackCoachAccount ? [input.fallbackCoachAccount] : []),
+  ];
+
   // Running present sets by honorDocId seeded from real server docs
   const runningPresentByHonor = new Map<
     string,
@@ -3940,7 +3961,7 @@ export async function saveBatchAttendanceAtomic(input: {
   >();
   for (const d of serverSameDayDocs) {
     if (d.data.status !== 'Hadir' || isAdjustmentRow({ id: d.id, ...d.data })) continue;
-    const dEmail = (d.data.coachEmail || '').trim().toLowerCase();
+    const dEmail = resolveCoachEmailByAccount(batchAccountsLookup, d.data.coachEmail, d.data.coachName);
     if (!dEmail) continue;
     const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
     const hId = makeHonorDocId(dEmail, cleanDate, d.data.programLevel, dSlot);
@@ -3972,14 +3993,18 @@ export async function saveBatchAttendanceAtomic(input: {
 
     // Rule 8 check when marking Hadir for a NEW slot when already Hadir on another slot with same coach+class+date
     if (entry.status === 'Hadir' && !existingExact) {
-      const coachKey = (entry.coachEmail || entry.coachName || '').trim().toLowerCase();
+      const coachKey =
+        resolveCoachEmailByAccount(batchAccountsLookup, entry.coachEmail, entry.coachName) ||
+        normalizeCoachName(entry.coachName);
       const cdKey = makeAttendanceCoachDayKey(cleanDate, targetLevel, coachKey, entry.member.id);
       const conflictOtherSlot = serverSameDayDocs.find((d) => {
         if (isAdjustmentRow({ id: d.id, ...d.data }) || isManualCardRow(d.data)) return false;
         if (d.data.status !== 'Hadir') return false;
         const dSlot: SessionSlot = d.data.sessionSlot || 'Sore';
         if (dSlot === slot) return false;
-        const dCoach = ((d.data.coachEmail || '').trim().toLowerCase() || (d.data.coachName || '').trim().toLowerCase());
+        const dCoach =
+          resolveCoachEmailByAccount(batchAccountsLookup, d.data.coachEmail, d.data.coachName) ||
+          normalizeCoachName(d.data.coachName);
         return makeAttendanceCoachDayKey(d.data.sessionDate, d.data.programLevel, dCoach, d.data.memberId) === cdKey;
       });
       if (conflictOtherSlot) {

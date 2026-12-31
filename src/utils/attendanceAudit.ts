@@ -3,6 +3,8 @@ import {
   makeAttendanceCoachDayKey,
   makeAttendanceUniqueKey,
   makeHonorDocId,
+  normalizeCoachName,
+  resolveCoachEmailByAccount,
   type Attendance,
   type CoachAccount,
   type CoachHonor,
@@ -79,6 +81,9 @@ export function buildAttendanceAuditReport(params: {
     accountMap.set(acc.email.trim().toLowerCase(), acc);
   }
 
+  const resolveEmail = (rawEmail?: string | null, rawName?: string | null): string =>
+    resolveCoachEmailByAccount(coachAccounts, rawEmail, rawName);
+
   const getRate = (coachEmail: string, level: ProgramLevel): number => {
     const acc = accountMap.get(coachEmail.trim().toLowerCase());
     if (
@@ -91,12 +96,12 @@ export function buildAttendanceAuditReport(params: {
     return Number(DEFAULT_HONOR_RATES[level] ?? 0);
   };
 
-  // Index real non-manual 'Hadir' attendance rows by honor doc ID
+  // Index real non-manual 'Hadir' attendance rows by honor doc ID (using normalized coach account resolution)
   const presentByHonorId = new Map<string, { ids: Set<string>; names: Map<string, string> }>();
   for (const a of attendance) {
     if (a.status !== 'Hadir') continue;
     if (isAdjustmentRow(a)) continue;
-    const email = (a.coachEmail || '').trim().toLowerCase();
+    const email = resolveEmail(a.coachEmail, a.coachName);
     if (!email) continue;
     const slot: SessionSlot = a.sessionSlot || 'Sore';
     const honorId = makeHonorDocId(email, a.sessionDate, a.programLevel, slot);
@@ -111,17 +116,28 @@ export function buildAttendanceAuditReport(params: {
     presentByHonorId.set(honorId, bucket);
   }
 
-  // Index coach_honors by ID
+  // Index coach_honors by ID and also by resolved canonical honor key
   const honorById = new Map<string, CoachHonor>();
   for (const h of coachHonors) {
     honorById.set(h.id, h);
+    const hEmail = resolveEmail(h.coachEmail, h.coachName);
+    if (hEmail) {
+      const canonicalKey = makeHonorDocId(hEmail, h.sessionDate, h.programLevel, h.sessionSlot || 'Sore');
+      if (!honorById.has(canonicalKey)) {
+        honorById.set(canonicalKey, h);
+      }
+    }
   }
 
   // 1. Honor tanpa pertemuan siswa
   const honorsWithoutAttendance: HonorWithoutAttendanceIssue[] = [];
   for (const h of coachHonors) {
     if ((h.presentCount || 0) <= 0 && (h.totalHonor || 0) <= 0) continue;
-    const bucket = presentByHonorId.get(h.id);
+    const hEmail = resolveEmail(h.coachEmail, h.coachName);
+    const canonicalKey = hEmail
+      ? makeHonorDocId(hEmail, h.sessionDate, h.programLevel, h.sessionSlot || 'Sore')
+      : '';
+    const bucket = presentByHonorId.get(h.id) || (canonicalKey ? presentByHonorId.get(canonicalKey) : undefined);
     const matchedPresentCount = bucket ? bucket.ids.size : 0;
     const missingCount = Math.max(0, (h.presentCount || 0) - matchedPresentCount);
     if (missingCount > 0) {
@@ -140,7 +156,7 @@ export function buildAttendanceAuditReport(params: {
   for (const a of attendance) {
     if (a.status !== 'Hadir') continue;
     if (isManualCardRow(a) || isAdjustmentRow(a)) continue;
-    const email = (a.coachEmail || '').trim().toLowerCase();
+    const email = resolveEmail(a.coachEmail, a.coachName);
     const memberName = memberMap.get(a.memberId)?.fullName || a.memberName;
     const expectedRate = getRate(email, a.programLevel);
     if (expectedRate <= 0) continue; // e.g., Pemula Rp0 / Lanjutan Rp0
@@ -200,7 +216,7 @@ export function buildAttendanceAuditReport(params: {
     exList.push(a);
     exactMap.set(exactKey, exList);
 
-    const coachKey = (a.coachEmail || a.coachName || '').trim().toLowerCase();
+    const coachKey = resolveEmail(a.coachEmail, a.coachName) || normalizeCoachName(a.coachName);
     if (coachKey && !isManualCardRow(a)) {
       const cdKey = makeAttendanceCoachDayKey(a.sessionDate, a.programLevel, coachKey, a.memberId);
       const cdList = coachDayMap.get(cdKey) || [];
