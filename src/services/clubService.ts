@@ -48,6 +48,7 @@ import {
   type Announcement,
   type Attendance,
   type AttendanceDeletionLog,
+  type AuditResolvedSession,
   type ClubMeta,
   type Coach,
   type CoachAccount,
@@ -3205,6 +3206,18 @@ export async function markCoachHonorsBatchPaid(honorIds: string[]): Promise<void
   }
 }
 
+export async function markCoachHonorUnpaid(honorId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'coach_honors', honorId), {
+      status: 'Belum Dibayar',
+      paidDate: '',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `coach_honors/${honorId}`);
+  }
+}
+
 export async function deleteCoachHonor(honorId: string): Promise<void> {
   try {
     await deleteDoc(doc(db, 'coach_honors', honorId));
@@ -4796,5 +4809,70 @@ export async function deleteManualSessionCardEntry(input: {
   };
 }
 
+export async function fetchAuditResolvedSessions(): Promise<AuditResolvedSession[]> {
+  try {
+    const q = query(collection(db, 'audit_resolved_sessions'), limit(500));
+    const snap = await getDocs(q);
+    const items: AuditResolvedSession[] = [];
+    for (const d of snap.docs) {
+      items.push({ id: d.id, ...(d.data() as Omit<AuditResolvedSession, 'id'>) });
+    }
+    return items.sort((a, b) => b.sessionDate.localeCompare(a.sessionDate));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, 'audit_resolved_sessions');
+    return [];
+  }
+}
 
+/**
+ * Admin-only: mark an audit session group as resolved without creating any honor record.
+ */
+export async function markAuditSessionResolved(input: {
+  sessionKey: string;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  programLevel: ProgramLevel;
+  coachKey: string;
+  coachName: string;
+  memberCount: number;
+  memberNames: string[];
+  resolvedByEmail: string;
+  resolvedByName: string;
+}): Promise<AuditResolvedSession> {
+  const safeKey = input.sessionKey.slice(0, 128);
+  const ref = doc(db, 'audit_resolved_sessions', safeKey);
+  const payload = {
+    sessionKey: safeKey,
+    sessionDate: clampStr(input.sessionDate, 20),
+    sessionSlot: input.sessionSlot,
+    programLevel: input.programLevel,
+    coachKey: clampStr(input.coachKey || 'tanpa_coach', 160),
+    coachName: clampStr(input.coachName || 'Tanpa Coach', 100),
+    memberCount: Math.max(0, Math.min(500, Math.round(input.memberCount || 0))),
+    memberNames: clampStr(input.memberNames.join(', '), 400),
+    resolvedByEmail: clampStr((input.resolvedByEmail || '').trim().toLowerCase(), 160),
+    resolvedByName: clampStr((input.resolvedByName || '').trim() || 'Admin', 100),
+    resolvedAt: serverTimestamp(),
+  };
+  try {
+    await setDoc(ref, payload);
+    return {
+      id: safeKey,
+      ...payload,
+      resolvedAt: null,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `audit_resolved_sessions/${safeKey}`);
+    throw error;
+  }
+}
 
+export async function unmarkAuditSessionResolved(sessionKey: string): Promise<void> {
+  const safeKey = sessionKey.slice(0, 128);
+  try {
+    await deleteDoc(doc(db, 'audit_resolved_sessions', safeKey));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `audit_resolved_sessions/${safeKey}`);
+    throw error;
+  }
+}

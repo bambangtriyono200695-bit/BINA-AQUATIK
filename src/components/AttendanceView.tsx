@@ -32,6 +32,7 @@ import {
   type Attendance,
   type AttendanceDeletionLog,
   type AttendanceStatus,
+  type AuditResolvedSession,
   type Coach,
   type CoachAccount,
   type CoachHonor,
@@ -75,6 +76,7 @@ interface AttendanceViewProps {
   schedules?: Schedule[];
   coachHonors?: CoachHonor[];
   deletionLogs?: AttendanceDeletionLog[];
+  resolvedAuditSessions?: AuditResolvedSession[];
   memberContacts?: Record<string, MemberPrivateContact>;
   coachAccounts?: CoachAccount[];
   coaches?: Coach[];
@@ -152,6 +154,7 @@ export function AttendanceView({
   schedules = [],
   coachHonors = [],
   deletionLogs = [],
+  resolvedAuditSessions = [],
   memberContacts = {},
   coachAccounts = [],
   coaches = [],
@@ -177,8 +180,9 @@ export function AttendanceView({
       attendance,
       coachHonors,
       coachAccounts,
+      resolvedAuditSessions,
     }).totalIssues;
-  }, [isCoachOnly, members, attendance, coachHonors, coachAccounts]);
+  }, [isCoachOnly, members, attendance, coachHonors, coachAccounts, resolvedAuditSessions]);
   const allowedLevels = useMemo<ProgramLevel[]>(() => {
     if (isCoachOnly && assignedLevels && assignedLevels.length > 0) {
       const filtered = assignedLevels.filter((lvl) => lvl !== 'Lanjutan');
@@ -1199,6 +1203,9 @@ export function AttendanceView({
           coachHonors={coachHonors}
           coachAccounts={coachAccounts}
           deletionLogs={deletionLogs}
+          resolvedAuditSessions={resolvedAuditSessions}
+          actorEmail={coachEmail || ''}
+          actorName={coachDisplayName || 'Admin'}
           onOpenSessionCard={(m) => setSessionCardMember(m)}
           onRefreshData={onRefreshData}
         />

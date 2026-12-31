@@ -2,10 +2,12 @@ import {
   DEFAULT_HONOR_RATES,
   makeAttendanceCoachDayKey,
   makeAttendanceUniqueKey,
+  makeAuditSessionKey,
   makeHonorDocId,
   normalizeCoachName,
   resolveCoachEmailByAccount,
   type Attendance,
+  type AuditResolvedSession,
   type CoachAccount,
   type CoachHonor,
   type Member,
@@ -56,9 +58,28 @@ export interface HiddenPreRenewalIssue {
   records: Attendance[];
 }
 
+export interface AttendanceWithoutHonorGroup {
+  sessionKey: string;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  programLevel: ProgramLevel;
+  coachKey: string;
+  coachName: string;
+  hasMissingEmail: boolean;
+  reasons: ('missing_email' | 'missing_honor' | 'count_mismatch')[];
+  detail: string;
+  memberNames: string[];
+  issues: AttendanceWithoutHonorIssue[];
+  resolvedInfo?: AuditResolvedSession;
+}
+
 export interface AttendanceAuditReport {
   honorsWithoutAttendance: HonorWithoutAttendanceIssue[];
   attendanceWithoutHonor: AttendanceWithoutHonorIssue[];
+  attendanceWithoutHonorGroups: AttendanceWithoutHonorGroup[];
+  resolvedAttendanceWithoutHonorGroups: (AttendanceWithoutHonorGroup & {
+    resolvedInfo: AuditResolvedSession;
+  })[];
   duplicateGroups: DuplicateAttendanceIssue[];
   incompleteAdjustments: IncompleteAdjustmentIssue[];
   hiddenBeforeRenewal: HiddenPreRenewalIssue[];
@@ -70,8 +91,9 @@ export function buildAttendanceAuditReport(params: {
   attendance: Attendance[];
   coachHonors: CoachHonor[];
   coachAccounts: CoachAccount[];
+  resolvedAuditSessions?: AuditResolvedSession[];
 }): AttendanceAuditReport {
-  const { members, attendance, coachHonors, coachAccounts } = params;
+  const { members, attendance, coachHonors, coachAccounts, resolvedAuditSessions = [] } = params;
 
   const memberMap = new Map<string, Member>();
   for (const m of members) memberMap.set(m.id, m);
@@ -280,9 +302,102 @@ export function buildAttendanceAuditReport(params: {
   }
   incompleteAdjustments.sort((a, b) => a.member.fullName.localeCompare(b.member.fullName, 'id-ID'));
 
+  // Group Pertemuan Siswa Tanpa Honor by (tanggal + sesi + kelas + pelatih)
+  const resolvedMap = new Map<string, AuditResolvedSession>();
+  for (const r of resolvedAuditSessions) {
+    resolvedMap.set(r.sessionKey || r.id, r);
+  }
+
+  const groupMap = new Map<string, AttendanceWithoutHonorGroup>();
+  for (const issue of attendanceWithoutHonor) {
+    const a = issue.attendance;
+    const slot: SessionSlot = a.sessionSlot || 'Sore';
+    const resolvedEmail = resolveEmail(a.coachEmail, a.coachName);
+    const coachKey = resolvedEmail || normalizeCoachName(a.coachName) || 'tanpa_coach';
+    const accName = resolvedEmail ? accountMap.get(resolvedEmail)?.name : undefined;
+    const coachName = accName || a.coachName || 'Tanpa Coach';
+    const sessionKey = makeAuditSessionKey(a.sessionDate, slot, a.programLevel, coachKey);
+
+    const existing = groupMap.get(sessionKey) || {
+      sessionKey,
+      sessionDate: a.sessionDate,
+      sessionSlot: slot,
+      programLevel: a.programLevel,
+      coachKey,
+      coachName,
+      hasMissingEmail: false,
+      reasons: [],
+      detail: issue.detail,
+      memberNames: [],
+      issues: [],
+      resolvedInfo: resolvedMap.get(sessionKey),
+    };
+    if (issue.reason === 'missing_email') existing.hasMissingEmail = true;
+    if (!existing.reasons.includes(issue.reason)) existing.reasons.push(issue.reason);
+    if (!existing.memberNames.includes(issue.memberName)) {
+      existing.memberNames.push(issue.memberName);
+    }
+    existing.issues.push(issue);
+    groupMap.set(sessionKey, existing);
+  }
+
+  const attendanceWithoutHonorGroups: AttendanceWithoutHonorGroup[] = [];
+  const resolvedAttendanceWithoutHonorGroups: (AttendanceWithoutHonorGroup & {
+    resolvedInfo: AuditResolvedSession;
+  })[] = [];
+
+  for (const g of groupMap.values()) {
+    g.memberNames.sort((x, y) => x.localeCompare(y, 'id-ID'));
+    if (g.resolvedInfo) {
+      resolvedAttendanceWithoutHonorGroups.push({
+        ...g,
+        resolvedInfo: g.resolvedInfo,
+      });
+    } else {
+      attendanceWithoutHonorGroups.push(g);
+    }
+  }
+
+  attendanceWithoutHonorGroups.sort(
+    (a, b) =>
+      b.sessionDate.localeCompare(a.sessionDate) ||
+      b.sessionSlot.localeCompare(a.sessionSlot) ||
+      a.coachName.localeCompare(b.coachName, 'id-ID')
+  );
+  resolvedAttendanceWithoutHonorGroups.sort(
+    (a, b) =>
+      b.sessionDate.localeCompare(a.sessionDate) ||
+      b.sessionSlot.localeCompare(a.sessionSlot) ||
+      a.coachName.localeCompare(b.coachName, 'id-ID')
+  );
+
+  // Also include any previously resolved sessions whose attendance rows aren't currently flagged
+  // so admins can always inspect and undo their marker.
+  const seenResolvedKeys = new Set(resolvedAttendanceWithoutHonorGroups.map((g) => g.sessionKey));
+  for (const r of resolvedAuditSessions) {
+    const key = r.sessionKey || r.id;
+    if (seenResolvedKeys.has(key)) continue;
+    resolvedAttendanceWithoutHonorGroups.push({
+      sessionKey: key,
+      sessionDate: r.sessionDate,
+      sessionSlot: r.sessionSlot,
+      programLevel: r.programLevel,
+      coachKey: r.coachKey,
+      coachName: r.coachName,
+      hasMissingEmail: false,
+      reasons: [],
+      detail: 'Sudah ditandai selesai oleh admin.',
+      memberNames: r.memberNames
+        ? r.memberNames.split(',').map((s) => s.trim()).filter(Boolean)
+        : [],
+      issues: [],
+      resolvedInfo: r,
+    });
+  }
+
   const totalIssues =
     honorsWithoutAttendance.length +
-    attendanceWithoutHonor.length +
+    attendanceWithoutHonorGroups.length +
     duplicateGroups.length +
     incompleteAdjustments.length +
     hiddenBeforeRenewal.length;
@@ -290,6 +405,8 @@ export function buildAttendanceAuditReport(params: {
   return {
     honorsWithoutAttendance,
     attendanceWithoutHonor,
+    attendanceWithoutHonorGroups,
+    resolvedAttendanceWithoutHonorGroups,
     duplicateGroups,
     incompleteAdjustments,
     hiddenBeforeRenewal,

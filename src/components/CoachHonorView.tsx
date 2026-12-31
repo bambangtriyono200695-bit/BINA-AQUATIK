@@ -41,6 +41,7 @@ import {
   deleteCoachHonor,
   markCoachHonorPaid,
   markCoachHonorsBatchPaid,
+  markCoachHonorUnpaid,
   syncCoachHonorsForMonth,
 } from '../services/clubService';
 import { exportCoachHonorsCsv } from '../utils/exportCsv';
@@ -113,6 +114,11 @@ export function CoachHonorView({
   const currentMonth = new Date().toISOString().slice(0, 7);
   const [selectedMonth, setSelectedMonth] = useState(currentMonth);
   const [expandedCoachKey, setExpandedCoachKey] = useState<string | null>(null);
+  const [expandedSessionId, setExpandedSessionId] = useState<string | null>(null);
+  const [showPaidByCoach, setShowPaidByCoach] = useState<Record<string, boolean>>({});
+  const [statusOverrides, setStatusOverrides] = useState<
+    Record<string, 'Sudah Dibayar' | 'Belum Dibayar'>
+  >({});
   const [busyId, setBusyId] = useState<string | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
@@ -219,13 +225,16 @@ export function CoachHonorView({
     () =>
       honors
         .filter((h) => h.monthKey === selectedMonth && (h.presentCount > 0 || h.totalHonor > 0))
+        .map((h) =>
+          statusOverrides[h.id] ? { ...h, status: statusOverrides[h.id] } : h
+        )
         .sort(
           (a, b) =>
             b.sessionDate.localeCompare(a.sessionDate) ||
             (b.sessionSlot || 'Sore').localeCompare(a.sessionSlot || 'Sore') ||
             a.coachName.localeCompare(b.coachName, 'id-ID')
         ),
-    [honors, selectedMonth]
+    [honors, selectedMonth, statusOverrides]
   );
 
   const coachCards = useMemo(() => {
@@ -238,7 +247,10 @@ export function CoachHonorView({
         sessionCount: number;
         totalHonor: number;
         paidHonor: number;
+        unpaidHonor: number;
         unpaidIds: string[];
+        unpaidSessions: CoachHonor[];
+        paidSessions: CoachHonor[];
         sessions: CoachHonor[];
       }
     >();
@@ -257,15 +269,21 @@ export function CoachHonorView({
         sessionCount: 0,
         totalHonor: 0,
         paidHonor: 0,
+        unpaidHonor: 0,
         unpaidIds: [],
+        unpaidSessions: [],
+        paidSessions: [],
         sessions: [],
       };
       existing.sessionCount += 1;
       existing.totalHonor += h.totalHonor;
       if (h.status === 'Sudah Dibayar') {
         existing.paidHonor += h.totalHonor;
+        existing.paidSessions.push(h);
       } else {
+        existing.unpaidHonor += h.totalHonor;
         existing.unpaidIds.push(h.id);
+        existing.unpaidSessions.push(h);
       }
       existing.sessions.push(h);
       map.set(coachKey, existing);
@@ -340,16 +358,33 @@ export function CoachHonorView({
     }
   };
 
+  const clearOverrides = (ids: string[]) => {
+    setStatusOverrides((prev) => {
+      const next = { ...prev };
+      for (const id of ids) delete next[id];
+      return next;
+    });
+  };
+
   const handleMarkCoachPaid = async (coachKey: string, coachName: string, unpaidIds: string[]) => {
     if (unpaidIds.length === 0) return;
     setBusyId(coachKey);
     setFeedback(null);
+    setStatusOverrides((prev) => {
+      const next = { ...prev };
+      for (const id of unpaidIds) next[id] = 'Sudah Dibayar';
+      return next;
+    });
     try {
       await markCoachHonorsBatchPaid(unpaidIds);
       setFeedback(
-        `Honor ${coachName} bulan ${formatMonthKeyID(selectedMonth)} ditandai Sudah Dibayar.`
+        `Honor ${coachName} bulan ${formatMonthKeyID(selectedMonth)} ditandai Lunas.`
       );
       await onRefreshData();
+      clearOverrides(unpaidIds);
+    } catch (err) {
+      clearOverrides(unpaidIds);
+      setFeedback(err instanceof Error ? err.message : 'Gagal menandai lunas.');
     } finally {
       setBusyId(null);
     }
@@ -358,12 +393,36 @@ export function CoachHonorView({
   const handleMarkOnePaid = async (honor: CoachHonor, coachName: string) => {
     setBusyId(honor.id);
     setFeedback(null);
+    setStatusOverrides((prev) => ({ ...prev, [honor.id]: 'Sudah Dibayar' }));
     try {
       await markCoachHonorPaid(honor.id);
       setFeedback(
-        `Honor sesi ${coachName} (${formatDateID(honor.sessionDate)}) ditandai Sudah Dibayar.`
+        `Honor sesi ${coachName} (${formatDateID(honor.sessionDate)}) ditandai Lunas.`
       );
       await onRefreshData();
+      clearOverrides([honor.id]);
+    } catch (err) {
+      clearOverrides([honor.id]);
+      setFeedback(err instanceof Error ? err.message : 'Gagal menandai lunas.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleMarkOneUnpaid = async (honor: CoachHonor, coachName: string) => {
+    setBusyId(honor.id);
+    setFeedback(null);
+    setStatusOverrides((prev) => ({ ...prev, [honor.id]: 'Belum Dibayar' }));
+    try {
+      await markCoachHonorUnpaid(honor.id);
+      setFeedback(
+        `Tanda lunas sesi ${coachName} (${formatDateID(honor.sessionDate)}) dibatalkan.`
+      );
+      await onRefreshData();
+      clearOverrides([honor.id]);
+    } catch (err) {
+      clearOverrides([honor.id]);
+      setFeedback(err instanceof Error ? err.message : 'Gagal membatalkan tanda lunas.');
     } finally {
       setBusyId(null);
     }
@@ -571,11 +630,18 @@ export function CoachHonorView({
 
                   <div className="flex items-center gap-3 sm:gap-4 shrink-0">
                     <div className="text-right">
-                      <p className="text-base sm:text-xl font-extrabold font-mono text-teal-600 tabular-nums leading-tight">
-                        {formatRupiah(card.totalHonor)}
+                      <p className="text-[11px] font-semibold text-slate-500">
+                        Belum Dibayar
                       </p>
-                      <p className="text-[11px] font-medium text-slate-400 mt-0.5">
-                        Total Honor
+                      <p
+                        className={`text-base sm:text-xl font-extrabold font-mono tabular-nums leading-tight ${
+                          card.unpaidHonor > 0 ? 'text-teal-600' : 'text-slate-400'
+                        }`}
+                      >
+                        {formatRupiah(card.unpaidHonor)}
+                      </p>
+                      <p className="text-[11px] font-medium text-emerald-700/90 tabular-nums mt-0.5">
+                        Sudah Dibayar: {formatRupiah(card.paidHonor)}
                       </p>
                     </div>
 
@@ -595,108 +661,125 @@ export function CoachHonorView({
                   </div>
                 </button>
 
-                {/* Expanded Session Cards (only visible when coach card is clicked) */}
-                {isExpanded && (
-                  <div className="border-t border-slate-100 bg-slate-50/70 p-3.5 sm:p-4 space-y-2.5">
-                    {card.sessions.map((h) => {
-                      const slot: SessionSlot = h.sessionSlot || 'Sore';
-                      const slotStyle = getSlotStyle(slot);
-                      const SlotIcon = slotStyle.Icon;
-                      const hEmail = resolveCoachEmailByAccount(coachAccounts, h.coachEmail, h.coachName);
-                      const fallbackHonorId = hEmail
-                        ? makeHonorDocId(hEmail, h.sessionDate, h.programLevel, slot)
-                        : '';
-                      const participants =
-                        sessionParticipantsMap.get(h.id) ||
-                        (fallbackHonorId ? sessionParticipantsMap.get(fallbackHonorId) : undefined);
-                      const participantText =
-                        participants && participants.names.length > 0
-                          ? participants.names.join(', ')
-                          : `${h.presentCount} peserta hadir`;
-                      const isPaid = h.status === 'Sudah Dibayar';
-                      const hasMismatch =
-                        participants &&
-                        participants.presentCount > 0 &&
-                        participants.presentCount !== h.presentCount;
+                {/* Expanded Session List (compact 1-line rows, click row to reveal student names) */}
+                {isExpanded && (() => {
+                  const showPaid = Boolean(showPaidByCoach[card.coachKey]);
 
-                      return (
+                  const renderSessionRow = (h: CoachHonor, isPaidRow: boolean) => {
+                    const slot: SessionSlot = h.sessionSlot || 'Sore';
+                    const slotStyle = getSlotStyle(slot);
+                    const SlotIcon = slotStyle.Icon;
+                    const hEmail = resolveCoachEmailByAccount(coachAccounts, h.coachEmail, h.coachName);
+                    const fallbackHonorId = hEmail
+                      ? makeHonorDocId(hEmail, h.sessionDate, h.programLevel, slot)
+                      : '';
+                    const participants =
+                      sessionParticipantsMap.get(h.id) ||
+                      (fallbackHonorId ? sessionParticipantsMap.get(fallbackHonorId) : undefined);
+                    const participantText =
+                      participants && participants.names.length > 0
+                        ? participants.names.join(', ')
+                        : `${h.presentCount} peserta hadir`;
+                    const hasMismatch =
+                      participants &&
+                      participants.presentCount > 0 &&
+                      participants.presentCount !== h.presentCount;
+                    const isRowOpen = expandedSessionId === h.id;
+
+                    return (
+                      <div
+                        key={h.id}
+                        className={`rounded-xl border transition-colors overflow-hidden ${
+                          isPaidRow
+                            ? 'bg-slate-50/90 border-slate-200/70 opacity-75'
+                            : 'bg-white border-slate-200/90 shadow-[0_1px_2px_rgba(15,23,42,0.03)]'
+                        }`}
+                      >
                         <div
-                          key={h.id}
-                          className="bg-white rounded-xl border border-slate-200/80 p-3.5 sm:p-4 shadow-[0_1px_2px_rgba(15,23,42,0.03)]"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            setExpandedSessionId((prev) => (prev === h.id ? null : h.id))
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              setExpandedSessionId((prev) => (prev === h.id ? null : h.id));
+                            }
+                          }}
+                          className="px-3 py-2.5 flex flex-wrap sm:flex-nowrap items-center justify-between gap-x-3 gap-y-2 cursor-pointer hover:bg-slate-50/80"
                         >
-                          <div className="flex items-start justify-between gap-3">
-                            <div className="flex items-start gap-3 min-w-0 flex-1">
-                              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-sky-50 border border-sky-100 flex items-center justify-center text-teal-600 shrink-0 mt-0.5">
-                                <CalendarDays className="w-4 h-4 sm:w-5 sm:h-5" />
-                              </div>
-
-                              <div className="min-w-0 flex-1">
-                                <p className="text-sm font-bold text-[#0B2A4A] leading-snug">
-                                  {formatDateLongID(h.sessionDate)}
-                                </p>
-
-                                <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                                  <span
-                                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold ${slotStyle.classes}`}
-                                  >
-                                    <SlotIcon className="w-3 h-3" />
-                                    {slot}
-                                  </span>
-                                  <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-[#0B4A78]">
-                                    {h.classLabel || h.programLevel}
-                                  </span>
-                                </div>
-
-                                <div className="flex items-start gap-1.5 mt-2 text-xs text-slate-600">
-                                  <User className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                                  <p className="leading-relaxed break-words">{participantText}</p>
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="text-right shrink-0">
-                              <p className="text-sm sm:text-base font-extrabold font-mono text-[#0B2A4A] tabular-nums leading-snug">
-                                {formatRupiah(h.totalHonor)}
-                              </p>
-                              <p className="text-[11px] font-medium text-slate-400">per sesi</p>
-                            </div>
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0 flex-1 text-xs">
+                            <span className="font-bold text-[#0B2A4A] whitespace-nowrap">
+                              {formatDateID(h.sessionDate)}
+                            </span>
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-slate-100 border border-slate-200/80 text-[11px] font-semibold text-[#0B4A78] whitespace-nowrap">
+                              {h.classLabel || h.programLevel}
+                            </span>
+                            <span
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border text-[11px] font-bold whitespace-nowrap ${slotStyle.classes}`}
+                            >
+                              <SlotIcon className="w-3 h-3" />
+                              {slot}
+                            </span>
+                            <span className="text-slate-600 font-medium tabular-nums whitespace-nowrap">
+                              {h.presentCount} anak
+                            </span>
+                            {isPaidRow && (
+                              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold whitespace-nowrap">
+                                <CheckCircle2 className="w-3 h-3" />
+                                Lunas
+                              </span>
+                            )}
                           </div>
 
-                          <div className="flex flex-wrap items-center justify-between gap-2 mt-3 pt-2.5 border-t border-slate-100 text-[11px]">
-                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-500">
-                              <span className="font-mono tabular-nums">
-                                {getHonorFormulaLabel(h)}
-                              </span>
-                              {participants && participants.nonPresentCount > 0 && (
-                                <span className="text-slate-400">
-                                  · {participants.nonPresentCount} tidak hadir tidak dihitung
-                                </span>
-                              )}
-                              {hasMismatch && (
-                                <span className="text-amber-700 font-semibold">
-                                  · Beda dgn absensi ({participants.presentCount} hadir)
-                                </span>
-                              )}
+                          <div
+                            className="flex items-center gap-2 shrink-0 ml-auto"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span className="text-xs sm:text-sm font-extrabold font-mono text-[#0B2A4A] tabular-nums whitespace-nowrap">
+                              {formatRupiah(h.totalHonor)}
+                            </span>
+                            {isPaidRow ? (
+                              <button
+                                type="button"
+                                disabled={busyId === h.id}
+                                onClick={() => handleMarkOneUnpaid(h, card.coachName)}
+                                className="px-2.5 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                {busyId === h.id ? 'Memproses...' : 'Batalkan Lunas'}
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busyId === h.id}
+                                onClick={() => handleMarkOnePaid(h, card.coachName)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-md cursor-pointer whitespace-nowrap disabled:opacity-50"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                {busyId === h.id ? 'Memproses...' : 'Tandai Lunas'}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {isRowOpen && (
+                          <div className="px-3 py-2.5 border-t border-slate-100 bg-slate-50/70 space-y-1.5 text-xs">
+                            <div className="flex items-start gap-1.5 text-slate-700">
+                              <User className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
+                              <p className="leading-relaxed break-words">{participantText}</p>
                             </div>
-
-                            <div className="flex items-center gap-1.5">
-                              {isPaid ? (
-                                <span className="inline-flex items-center gap-1 font-semibold text-emerald-700">
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
-                                  Sudah Dibayar
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className="font-mono tabular-nums">
+                                  {getHonorFormulaLabel(h)}
                                 </span>
-                              ) : (
-                                <button
-                                  type="button"
-                                  disabled={busyId === h.id}
-                                  onClick={() => handleMarkOnePaid(h, card.coachName)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 rounded-md cursor-pointer whitespace-nowrap"
-                                >
-                                  <CheckCircle2 className="w-3 h-3" />
-                                  Tandai Dibayar
-                                </button>
-                              )}
-
+                                {hasMismatch && (
+                                  <span className="text-amber-700 font-semibold">
+                                    · Beda dgn absensi ({participants.presentCount} hadir)
+                                  </span>
+                                )}
+                              </div>
                               <button
                                 type="button"
                                 onClick={async () => {
@@ -710,33 +793,75 @@ export function CoachHonorView({
                                   await onRefreshData();
                                 }}
                                 title="Hapus catatan honor sesi ini"
-                                className="p-1 text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded-md cursor-pointer"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] text-slate-400 hover:text-rose-700 hover:bg-rose-50 rounded cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Trash2 className="w-3 h-3" />
+                                Hapus
                               </button>
                             </div>
                           </div>
-                        </div>
-                      );
-                    })}
-
-                    {!allPaid && (
-                      <div className="flex justify-end pt-1">
-                        <button
-                          type="button"
-                          disabled={busyId === card.coachKey}
-                          onClick={() =>
-                            handleMarkCoachPaid(card.coachKey, card.coachName, card.unpaidIds)
-                          }
-                          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm cursor-pointer transition-colors"
-                        >
-                          <CheckCircle2 className="w-4 h-4" />
-                          Tandai Semua Sudah Dibayar ({card.unpaidIds.length} sesi)
-                        </button>
+                        )}
                       </div>
-                    )}
-                  </div>
-                )}
+                    );
+                  };
+
+                  return (
+                    <div className="border-t border-slate-100 bg-slate-50/70 p-3.5 sm:p-4 space-y-2">
+                      {card.unpaidSessions.length === 0 ? (
+                        <p className="text-xs text-slate-500 text-center py-2">
+                          Semua sesi bulan ini sudah ditandai lunas.
+                        </p>
+                      ) : (
+                        card.unpaidSessions.map((h) => renderSessionRow(h, false))
+                      )}
+
+                      {card.unpaidSessions.length > 0 && (
+                        <div className="flex justify-end pt-1">
+                          <button
+                            type="button"
+                            disabled={busyId === card.coachKey}
+                            onClick={() =>
+                              handleMarkCoachPaid(card.coachKey, card.coachName, card.unpaidIds)
+                            }
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-white bg-emerald-600 hover:bg-emerald-700 rounded-xl shadow-sm cursor-pointer transition-colors disabled:opacity-50"
+                          >
+                            <CheckCircle2 className="w-4 h-4" />
+                            Tandai Semua Sudah Dibayar ({card.unpaidIds.length} sesi)
+                          </button>
+                        </div>
+                      )}
+
+                      {card.paidSessions.length > 0 && (
+                        <div className="pt-2 space-y-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setShowPaidByCoach((prev) => ({
+                                ...prev,
+                                [card.coachKey]: !prev[card.coachKey],
+                              }))
+                            }
+                            className="w-full px-3 py-2 flex items-center justify-between gap-2 text-xs font-semibold text-slate-600 bg-slate-100/90 hover:bg-slate-200/70 border border-slate-200 rounded-xl cursor-pointer transition-colors"
+                          >
+                            <span>
+                              {showPaid ? 'Sembunyikan' : 'Lihat'} yang sudah lunas ({card.paidSessions.length} sesi)
+                            </span>
+                            {showPaid ? (
+                              <ChevronUp className="w-4 h-4 text-slate-500" />
+                            ) : (
+                              <ChevronDown className="w-4 h-4 text-slate-500" />
+                            )}
+                          </button>
+                          {showPaid && (
+                            <div className="space-y-2">
+                              {card.paidSessions.map((h) => renderSessionRow(h, true))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
             );
           })}

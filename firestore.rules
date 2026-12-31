@@ -868,5 +868,39 @@ service cloud.firestore {
       allow create: if isValidId(logId) && isAdmin() && isValidAttendanceAuditLog(incoming()) && incoming().deletedAt == request.time;
       allow update, delete: if false;
     }
+
+    // 17. Admin-Marked Resolved Audit Session Groups (Never creates honor records)
+    function isValidAuditResolvedSession(data, sessionKey) {
+      return data.keys().hasAll([
+          'sessionKey', 'sessionDate', 'sessionSlot', 'programLevel',
+          'coachKey', 'coachName', 'memberCount', 'memberNames',
+          'resolvedByEmail', 'resolvedByName', 'resolvedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'sessionKey', 'sessionDate', 'sessionSlot', 'programLevel',
+          'coachKey', 'coachName', 'memberCount', 'memberNames',
+          'resolvedByEmail', 'resolvedByName', 'resolvedAt'
+        ]) &&
+        isValidId(data.sessionKey) &&
+        data.sessionKey == sessionKey &&
+        isStr(data.sessionDate, 4, 20) &&
+        data.sessionSlot in ['Pagi', 'Siang', 'Sore', 'Malam'] &&
+        isProgramLevel(data.programLevel) &&
+        isStr(data.coachKey, 1, 160) &&
+        isStr(data.coachName, 1, 100) &&
+        data.memberCount is number && data.memberCount >= 0 && data.memberCount <= 500 &&
+        isStr(data.memberNames, 0, 400) &&
+        isStr(data.resolvedByEmail, 0, 160) &&
+        isStr(data.resolvedByName, 0, 100) &&
+        data.resolvedAt is timestamp;
+    }
+
+    match /audit_resolved_sessions/{sessionKey} {
+      allow get: if isValidId(sessionKey) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(sessionKey) && isAdmin() && isValidAuditResolvedSession(incoming(), sessionKey) && incoming().resolvedAt == request.time;
+      allow update: if false;
+      allow delete: if isValidId(sessionKey) && isAdmin();
+    }
   }
 }

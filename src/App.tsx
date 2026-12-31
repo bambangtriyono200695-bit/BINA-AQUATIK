@@ -30,6 +30,7 @@ import {
   ensureMonthlySppInvoices,
   fetchAllMemberPrivateContacts,
   fetchAttendanceDeletionLogs,
+  fetchAuditResolvedSessions,
   fetchClubMeta,
   fetchCoachAccounts,
   fetchCoachHonors,
@@ -52,6 +53,7 @@ import type {
   Announcement,
   Attendance,
   AttendanceDeletionLog,
+  AuditResolvedSession,
   ClubMeta,
   Coach,
   CoachAccount,
@@ -119,6 +121,7 @@ function ClubApp() {
   const [reportCards, setReportCards] = useState<ReportCard[]>([]);
   const [coachHonors, setCoachHonors] = useState<CoachHonor[]>([]);
   const [deletionLogs, setDeletionLogs] = useState<AttendanceDeletionLog[]>([]);
+  const [resolvedAuditSessions, setResolvedAuditSessions] = useState<AuditResolvedSession[]>([]);
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [events, setEvents] = useState<SwimEvent[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
@@ -218,6 +221,7 @@ function ClubApp() {
       setCoachAccounts([]);
       setCoachHonors([]);
       setDeletionLogs([]);
+      setResolvedAuditSessions([]);
       setPrivateLoaded(false);
       return;
     }
@@ -228,10 +232,11 @@ function ClubApp() {
       setCoachAccounts([]);
       setCoachHonors([]);
       setDeletionLogs([]);
+      setResolvedAuditSessions([]);
       setPrivateLoaded(false);
       return;
     }
-    const [invRes, regRes, coachAccRes, honorRes, delLogRes] = await Promise.allSettled([
+    const [invRes, regRes, coachAccRes, honorRes, delLogRes, resolvedAuditRes] = await Promise.allSettled([
       fetchInvoices({
         isAdmin,
         userEmail: currentUser.email?.toLowerCase() || null,
@@ -244,12 +249,14 @@ function ClubApp() {
       isAdmin ? fetchCoachAccounts() : Promise.resolve([]),
       isAdmin ? fetchCoachHonors() : Promise.resolve([]),
       isAdmin ? fetchAttendanceDeletionLogs() : Promise.resolve([]),
+      isAdmin ? fetchAuditResolvedSessions() : Promise.resolve([]),
     ]);
     if (invRes.status === 'fulfilled') setInvoices(invRes.value);
     if (regRes.status === 'fulfilled') setRegistrations(regRes.value);
     if (coachAccRes.status === 'fulfilled') setCoachAccounts(coachAccRes.value);
     if (honorRes.status === 'fulfilled') setCoachHonors(honorRes.value);
     if (delLogRes.status === 'fulfilled') setDeletionLogs(delLogRes.value);
+    if (resolvedAuditRes.status === 'fulfilled') setResolvedAuditSessions(resolvedAuditRes.value);
     if (isAdmin && honorRes.status === 'rejected') {
       setLoadError('Data honor pelatih belum bisa dimuat dari server. Periksa koneksi internet lalu tekan Muat Ulang.');
     }
@@ -807,6 +814,7 @@ function ClubApp() {
                   schedules={schedules}
                   coachHonors={isAdmin ? coachHonors : []}
                   deletionLogs={isAdmin ? deletionLogs : []}
+                  resolvedAuditSessions={isAdmin ? resolvedAuditSessions : []}
                   memberContacts={isAdmin ? memberContacts : {}}
                   coachAccounts={isAdmin ? coachAccounts : []}
                   coaches={coaches}

@@ -505,6 +505,37 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AuditResolvedSession": {
+      "title": "AuditResolvedSession",
+      "description": "Admin marker for an audit session group dismissed as already resolved without creating any honor record.",
+      "type": "object",
+      "properties": {
+        "sessionKey": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "sessionSlot": { "type": "string", "enum": ["Pagi", "Siang", "Sore", "Malam"] },
+        "programLevel": { "type": "string", "enum": ["Pemula", "Reguler", "Privat", "Privat Istimewa", "Lanjutan", "Pra-Atlet", "Atlet"] },
+        "coachKey": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "coachName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "memberCount": { "type": "number" },
+        "memberNames": { "type": "string", "maxLength": 400 },
+        "resolvedByEmail": { "type": "string", "maxLength": 160 },
+        "resolvedByName": { "type": "string", "maxLength": 100 },
+        "resolvedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionKey",
+        "sessionDate",
+        "sessionSlot",
+        "programLevel",
+        "coachKey",
+        "coachName",
+        "memberCount",
+        "memberNames",
+        "resolvedByEmail",
+        "resolvedByName",
+        "resolvedAt"
+      ]
     }
   },
   "firestore": {
@@ -583,6 +614,10 @@
     "/gallery_videos/{videoId}": {
       "schema": { "$ref": "#/entities/GalleryVideo" },
       "description": "Public YouTube/Instagram video embeds in gallery."
+    },
+    "/audit_resolved_sessions/{sessionKey}": {
+      "schema": { "$ref": "#/entities/AuditResolvedSession" },
+      "description": "Admin-marked resolved session groups in the Audit tab (never creates coach honors)."
     }
   }
 }

@@ -269,6 +269,21 @@ export interface AttendanceDeletionLog {
   deletedAt?: Timestamp | null;
 }
 
+export interface AuditResolvedSession {
+  id: string;
+  sessionKey: string;
+  sessionDate: string;
+  sessionSlot: SessionSlot;
+  programLevel: ProgramLevel;
+  coachKey: string;
+  coachName: string;
+  memberCount: number;
+  memberNames: string;
+  resolvedByEmail: string;
+  resolvedByName: string;
+  resolvedAt?: Timestamp | null;
+}
+
 export interface ClubMeta {
   clubName: string;
   poolAddress: string;
@@ -497,6 +512,32 @@ export function resolveCoachEmailByAccount<T extends { email: string; name: stri
     if (match) return match.email.trim().toLowerCase();
   }
   return email;
+}
+
+/**
+ * Build a deterministic, collision-free Firestore-safe ID for an audit session group
+ * keyed by (tanggal + sesi + kelas + pelatih).
+ */
+export function makeAuditSessionKey(
+  sessionDate: string,
+  sessionSlot: SessionSlot,
+  programLevel: ProgramLevel,
+  coachKey: string
+): string {
+  const cleanDate = (sessionDate || '').trim().replace(/[^0-9-]/g, '');
+  const cleanSlot = (sessionSlot || 'Sore').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+  const cleanLevel = (programLevel || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  const cleanCoach = (coachKey || 'tanpa_coach').trim().toLowerCase();
+  // Short FNV-1a hash prevents truncation collisions for long emails/names
+  let hash = 2166136261;
+  const full = `${cleanDate}|${cleanSlot}|${cleanLevel}|${cleanCoach}`;
+  for (let i = 0; i < full.length; i += 1) {
+    hash ^= full.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const hex = (hash >>> 0).toString(16).padStart(8, '0');
+  const coachSlug = cleanCoach.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 48) || 'coach';
+  return `ars_${cleanDate}_${cleanSlot}_${cleanLevel}_${coachSlug}_${hex}`.slice(0, 128);
 }
 export const STROKES: StrokeType[] = [
   'Bebas',
